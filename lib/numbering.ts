@@ -1,4 +1,4 @@
-import { fiscalYear } from './format';
+import { DEFAULT_FISCAL_YEAR_START_MONTH, fiscalYear } from './format';
 import { NumberingEntityKind, NumberingRule, NumberingRules } from '../types';
 
 /** Document number prefixes, one per transaction series. */
@@ -14,11 +14,41 @@ export const SERIES = {
   disposal: 'DSP',
   audit: 'PV',
   project: 'CWIP',
+  // AUDIT fix C9 ("insurance details and claims").
+  insuranceClaim: 'CLM',
+  // AUDIT fix C9 ("impairment and revaluation").
+  assetRevaluation: 'REV',
+  // AUDIT fix C9 ("consumables and low-value items").
+  consumable: 'CSM',
 } as const;
 
 export type SeriesKey = keyof typeof SERIES;
 
 /**
+ * AUDIT fix A6 (Code Review and Change Report, Phase 0): the counter key and
+ * formatted-number logic below is now split out of nextDocNo (kept further
+ * down, deprecated) so store/AssetStore.tsx's drawDocNo can draw the actual
+ * *number* from the atomic next_counter_batch RPC (supabase/
+ * 21_atomic_document_counters.sql) and then just format it, instead of
+ * computing it from a locally-held counters map that two concurrent callers
+ * could both read-then-increment identically.
+ */
+// AUDIT fix D8: both now take the company's configured fiscal-year start month (1-12), defaulting
+// to DEFAULT_FISCAL_YEAR_START_MONTH (April) so every call site that doesn't pass one -- there
+// were none left uninstrumented by the time this shipped, but the default keeps this safe for any
+// future one -- keeps computing the exact same counter key / document number it always has.
+export const counterKeyForSeries = (series: SeriesKey, fiscalYearStartMonth: number = DEFAULT_FISCAL_YEAR_START_MONTH): string =>
+  `${SERIES[series]}-${fiscalYear(undefined, fiscalYearStartMonth)}`;
+
+/** Formats a sequence number already drawn (from the server) into e.g. PO/2026-27/0042. */
+export const formatDocNo = (series: SeriesKey, seq: number, fiscalYearStartMonth: number = DEFAULT_FISCAL_YEAR_START_MONTH): string =>
+  `${SERIES[series]}/${fiscalYear(undefined, fiscalYearStartMonth)}/${String(seq).padStart(4, '0')}`;
+
+/**
+ * @deprecated Superseded by counterKeyForSeries + formatDocNo + the atomic next_counter_batch
+ * RPC (see the A6 comment above) for every document-creation path in store/AssetStore.tsx. Kept
+ * only so an old counters map (e.g. one still sitting in a stale app_records row) remains a
+ * recognisable shape if anything ever needs to inspect it; no longer called by this app.
  * Returns the next document number for a series along with the updated counter
  * map. Numbers are scoped to the financial year, e.g. PO/2026-27/0042.
  */
@@ -62,8 +92,11 @@ export const nextAssetTag = (
  * + "" -> AST-0001, AST-0002, ...), the same as Employee ID, Vendor Code and every other ID
  * type on that page, rather than a special composite tag only Asset Tag got.
  */
+// Still the canonical counter_key used for this sequence under the atomic next_counter_batch RPC
+// (A6, see supabase/21_atomic_document_counters.sql) -- only the increment mechanism changed.
 export const ASSET_TAG_SEQUENCE_KEY = 'TAG-SEQ';
 
+/** @deprecated See the A6 note on nextDocNo above -- superseded by drawCounter(ASSET_TAG_SEQUENCE_KEY) in store/AssetStore.tsx. */
 export const nextAssetTagSequence = (
   counters: Record<string, number>,
 ): { seq: number; counters: Record<string, number> } => {
@@ -84,6 +117,12 @@ const matchRuleBody = (tag: string, rule: NumberingRule | undefined): number | n
 };
 
 /**
+ * @deprecated See the A6 note on nextDocNo above. The server-side document_counters row for
+ * TAG-SEQ is now seeded once, directly in SQL, by supabase/21_atomic_document_counters.sql's own
+ * backfill step (which does the same "match the current rule, else fall back to any trailing
+ * digit run" reasoning this function used to do in the browser on every call) -- so nothing
+ * client-side needs to re-derive this on each asset creation any more.
+ *
  * Catches the counter up to reality. ASSET_TAG_SEQUENCE_KEY is a brand-new counter -- it starts
  * at 0 regardless of whatever asset tags already exist in the database (seed data, the old
  * CATEGORY-LOCATION-SEQUENCE scheme, hand-typed tags, bulk-imported serial numbers, etc.), so the

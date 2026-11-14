@@ -1,19 +1,32 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAssetStore } from '../store/AssetStore';
-import { Project, ProjectStatus, ProjectEntry } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect } from '../components/ui/Table';
-import { StatusBadge } from '../components/ui/Badge';
+import { AssetCategory, DepreciationInput, DepreciationRateRule, Project, ProjectStatus, ProjectEntry, PurchaseOrder } from '../types';
+import DepreciationFields from '../components/ui/DepreciationFields';
+import { defaultDepreciationFor, sameDepreciation, validateDepreciationInput } from '../lib/depreciationInput';
+import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
+import { StatusBadge, Pill } from '../components/ui/Badge';
 import { Drawer, Modal } from '../components/ui/Overlay';
 import { Field, Input, Select, TextArea, PrimaryButton } from '../components/ui/FormControls';
 import { EmptyState } from '../components/ui/EmptyState';
 import Icon from '../components/icons/Icon';
-import { formatCurrency, formatDate, today } from '../lib/format';
+import { formatCurrency, formatDate, today, uid } from '../lib/format';
 import { useToast } from '../components/ui/Toast';
+import { PAGE_PATHS } from '../components/layout/nav';
+// AUDIT fix B8 ("CWIP is thin ... Entries are manual only (no link to PO, GRN or invoices)"):
+// an expenditure entry can now be sourced from an existing Purchase Order instead of typed in
+// by hand, and shows that PO's document number against the entry, deep-linking to it.
+import {
+  buildEntryFromPo, isPoAlreadyLinked, isPoLinkable, AssetAllocation,
+  projectAgeDays, projectAgeingBucket, ProjectAgeingBucket,
+} from '../lib/projects';
 
 const Projects: React.FC = () => {
   const { state, currentUser, createProject, addProjectEntry, completeProject } = useAssetStore();
   const showToast = useToast();
-  const { projects = [], locations = [], categories = [], departments = [], employees = [], assets = [] } = state;
+  const navigate = useNavigate();
+  const { projects = [], locations = [], categories = [], departments = [], employees = [], assets = [], purchaseOrders = [], vendors = [] } = state;
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [selected, setSelected] = useState<Project | null>(null);
@@ -25,10 +38,22 @@ const Projects: React.FC = () => {
   const canEdit = customRole ? customRole.permissions.projects?.edit : true; // Default true as Projects is an OPS restricted page normally
 
   const filtered = statusFilter === 'all' ? projects : projects.filter(p => p.status === statusFilter);
+  // AUDIT fix D2: see lib/pagination.ts.
+  const { pageItems: pagedProjects, ...pager } = usePagination(filtered, { resetKey: statusFilter });
   const selectedLive = selected ? projects.find(p => p.id === selected.id) || selected : null;
 
   const getManagerName = (id: string) => employees.find(e => e.id === id)?.name || id;
   const getLocationName = (id: string) => locations.find(l => l.id === id)?.name || id;
+
+  // AUDIT fix B8 ("CWIP ageing report"): how long each still-open (Draft/In Progress) project
+  // has been sitting uncapitalised, bucketed the way an ageing report reads everywhere else in
+  // this app (a count per band, not a list of raw day counts).
+  const openProjects = projects.filter(p => p.status === ProjectStatus.Draft || p.status === ProjectStatus.InProgress);
+  const AGEING_BUCKETS: ProjectAgeingBucket[] = ['0-30', '31-60', '61-90', '90+'];
+  const ageingCounts = AGEING_BUCKETS.reduce((acc, bucket) => {
+    acc[bucket] = openProjects.filter(p => projectAgeingBucket(projectAgeDays(p)) === bucket).length;
+    return acc;
+  }, {} as Record<ProjectAgeingBucket, number>);
 
   return (
     <div>
@@ -37,17 +62,35 @@ const Projects: React.FC = () => {
         {canEdit && <PrimaryButton icon={<Icon name="plus" className="w-4 h-4" />} onClick={() => setNewOpen(true)}>New Project</PrimaryButton>}
       </ListToolbar>
 
+      {openProjects.length > 0 && (
+        <div className="grid grid-cols-4 gap-3 mb-4">
+          {AGEING_BUCKETS.map(bucket => (
+            <div key={bucket} className={`rounded-lg border p-3 ${bucket === '90+' && ageingCounts[bucket] > 0 ? 'border-red-200 bg-red-50' : 'border-border bg-white'}`}>
+              <p className="text-xs text-text-light">{bucket === '90+' ? '90+ days open' : `${bucket} days open`}</p>
+              <p className={`text-xl font-semibold ${bucket === '90+' && ageingCounts[bucket] > 0 ? 'text-red-600' : 'text-text-main'}`}>{ageingCounts[bucket]}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
       {filtered.length === 0 ? <EmptyState icon="hammer" title="No projects found" /> : (
         <TableCard>
-          <THead columns={['Project No.', 'Title', 'Location', 'Budget', 'Spent', 'Progress', 'Status', '']} />
+          <THead columns={['Project No.', 'Title', 'Location', 'Age', 'Budget', 'Spent', 'Progress', 'Status', '']} />
           <tbody>
-            {filtered.map(p => {
+            {pagedProjects.map(p => {
               const pct = p.budget > 0 ? Math.min(100, Math.round((p.totalSpent / p.budget) * 100)) : 0;
+              const isOpen = p.status === ProjectStatus.Draft || p.status === ProjectStatus.InProgress;
+              const ageDays = projectAgeDays(p);
               return (
                 <Tr key={p.id} onClick={() => setSelected(p)}>
                   <Td className="font-mono text-xs">{p.projectNo}</Td>
                   <Td className="font-semibold">{p.title}</Td>
                   <Td>{getLocationName(p.locationId)}</Td>
+                  <Td>
+                    {isOpen ? (
+                      <Pill label={`${ageDays}d`} tone={projectAgeingBucket(ageDays) === '90+' ? 'red' : projectAgeingBucket(ageDays) === '61-90' ? 'amber' : 'gray'} />
+                    ) : <span className="text-text-light text-xs">—</span>}
+                  </Td>
                   <Td>{formatCurrency(p.budget)}</Td>
                   <Td>{formatCurrency(p.totalSpent)}</Td>
                   <Td>
@@ -66,13 +109,16 @@ const Projects: React.FC = () => {
           </tbody>
         </TableCard>
       )}
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
+      )}
 
       <Drawer isOpen={!!selectedLive} onClose={() => setSelected(null)} title={selectedLive?.title || ''} subtitle={selectedLive?.projectNo}>
         {selectedLive && (
           <>
             <StatusBadge status={selectedLive.status as any} />
             <p className="text-sm text-text-light mt-2">{selectedLive.description}</p>
-            
+
             <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm mt-4">
               <dt className="text-text-light">Manager</dt><dd className="text-right font-medium">{getManagerName(selectedLive.managerId)}</dd>
               <dt className="text-text-light">Location</dt><dd className="text-right font-medium">{getLocationName(selectedLive.locationId)}</dd>
@@ -98,7 +144,25 @@ const Projects: React.FC = () => {
                   {selectedLive.entries.map(e => (
                     <div key={e.id} className="border border-border rounded-lg p-3 text-sm flex justify-between items-center bg-slate-50">
                       <div>
-                        <p className="font-medium">{e.description}</p>
+                        <p className="font-medium flex items-center gap-2">
+                          {e.description}
+                          {/* AUDIT fix B8: the PO (series) this entry was sourced from, shown
+                             on the entry itself instead of leaving it an untraceable manual
+                             figure -- clicking it deep-links straight to that PO's own drawer
+                             on the Purchase Orders page (see PurchaseOrders.tsx's `?po=`
+                             handling), the same pattern Asset Tag Lookup already uses for
+                             `?asset=`. */}
+                          {e.poId && e.poNo && (
+                            <button
+                              type="button"
+                              onClick={ev => { ev.stopPropagation(); navigate(`${PAGE_PATHS.purchaseOrders}?po=${encodeURIComponent(e.poId!)}`); }}
+                              className="hover:underline"
+                              title={`Open ${e.poNo}`}
+                            >
+                              <Pill label={e.poNo} tone="blue" />
+                            </button>
+                          )}
+                        </p>
                         <p className="text-xs text-text-light">{formatDate(e.date)} · by {e.recordedBy}</p>
                       </div>
                       <span className="font-semibold">{formatCurrency(e.amount)}</span>
@@ -114,10 +178,14 @@ const Projects: React.FC = () => {
               </div>
             )}
 
-            {selectedLive.status === ProjectStatus.Completed && selectedLive.resultAssetId && (
+            {selectedLive.status === ProjectStatus.Completed && (selectedLive.resultAssetIds?.length || selectedLive.resultAssetId) && (
               <div className="mt-6 p-4 bg-emerald-50 border border-emerald-100 rounded-lg text-sm text-emerald-800">
                 <p className="font-semibold mb-1 flex items-center gap-2"><Icon name="checkCircle" className="w-4 h-4" /> Capitalised to Asset Register</p>
-                <p>Asset Tag: <span className="font-mono font-medium">{assets.find(a => a.id === selectedLive.resultAssetId)?.assetTag}</span></p>
+                {/* AUDIT fix B8 ("split into multiple assets"): a project completed before this
+                   fix only ever has resultAssetId -- fall back to treating that as a one-item list. */}
+                {(selectedLive.resultAssetIds || (selectedLive.resultAssetId ? [selectedLive.resultAssetId] : [])).map(id => (
+                  <p key={id}>Asset Tag: <span className="font-mono font-medium">{assets.find(a => a.id === id)?.assetTag}</span></p>
+                ))}
                 <p>Capitalised On: <span className="font-medium">{formatDate(selectedLive.completedOn || '')}</span></p>
               </div>
             )}
@@ -129,13 +197,44 @@ const Projects: React.FC = () => {
         <NewProjectForm
           locations={locations}
           employees={employees}
-          onSubmit={draft => { createProject(draft); showToast('Project created.', 'success'); setNewOpen(false); }}
+          onSubmit={async draft => {
+            try {
+              await createProject(draft);
+              showToast('Project created.', 'success');
+              setNewOpen(false);
+            } catch (e) {
+              showToast(e instanceof Error ? e.message : 'Could not create project.', 'error');
+            }
+          }}
         />
       </Modal>
 
       {selectedLive && (
         <Modal isOpen={entryOpen} onClose={() => setEntryOpen(false)} title="Add Expenditure">
-          <ProjectEntryForm onSubmit={(entry) => { addProjectEntry(selectedLive.id, entry); showToast('Expense added.', 'success'); setEntryOpen(false); }} />
+          <ProjectEntryForm
+            purchaseOrders={purchaseOrders.filter(po => isPoLinkable(po) && !isPoAlreadyLinked(selectedLive, po.id))}
+            vendors={vendors}
+            onSubmit={(entry) => {
+              const res = addProjectEntry(selectedLive.id, entry);
+              if (!res.ok) {
+                // AUDIT fix B8 ("addProjectEntry has no budget overspend check"): a plain
+                // failure stays a failure, but an overBudget one offers an explicit override
+                // instead of just blocking outright -- the project's budget is a planning
+                // figure the manager set, not an approval limit someone else enforces.
+                if (res.overBudget && window.confirm(`${res.error} Record it anyway?`)) {
+                  const forced = addProjectEntry(selectedLive.id, entry, { force: true });
+                  if (!forced.ok) { showToast(forced.error || 'Could not add entry.', 'error'); return; }
+                  showToast('Expense added (over budget).', 'success');
+                  setEntryOpen(false);
+                  return;
+                }
+                showToast(res.error || 'Could not add entry.', 'error');
+                return;
+              }
+              showToast('Expense added.', 'success');
+              setEntryOpen(false);
+            }}
+          />
         </Modal>
       )}
 
@@ -143,14 +242,21 @@ const Projects: React.FC = () => {
         <Modal isOpen={completeOpen} onClose={() => setCompleteOpen(false)} title="Complete & Capitalise">
           <CompleteProjectForm
             categories={categories}
+            depreciationRateRules={state.depreciationRateRules}
             departments={departments}
             locations={locations}
             defaultLocationId={selectedLive.locationId}
+            startDate={selectedLive.startDate}
             totalCost={selectedLive.totalSpent}
-            onSubmit={(categoryId, variantId, locationId, departmentId) => { 
-              completeProject(selectedLive.id, categoryId, variantId, locationId, departmentId); 
-              showToast('Project capitalised as new Asset.', 'success'); 
-              setCompleteOpen(false); 
+            onSubmit={async (allocations, capitalizationDate) => {
+              try {
+                const res = await completeProject(selectedLive.id, allocations, capitalizationDate);
+                if (!res.ok) { showToast(res.error || 'Could not capitalise project.', 'error'); return; }
+                showToast(res.ids && res.ids.length > 1 ? `Project capitalised as ${res.ids.length} new assets.` : 'Project capitalised as new Asset.', 'success');
+                setCompleteOpen(false);
+              } catch (e) {
+                showToast(e instanceof Error ? e.message : 'Could not capitalise project.', 'error');
+              }
             }}
           />
         </Modal>
@@ -176,7 +282,7 @@ const NewProjectForm: React.FC<{
     <div className="space-y-4">
       <Field label="Project Title" required><Input value={title} onChange={e => setTitle(e.target.value)} /></Field>
       <Field label="Description"><TextArea rows={2} value={description} onChange={e => setDescription(e.target.value)} /></Field>
-      
+
       <div className="grid grid-cols-2 gap-4">
         <Field label="Budget" required><Input type="number" value={budget} onChange={e => setBudget(Number(e.target.value))} min={0} /></Field>
         <Field label="Manager" required>
@@ -211,18 +317,77 @@ const NewProjectForm: React.FC<{
   );
 };
 
-const ProjectEntryForm: React.FC<{ onSubmit: (entry: Omit<ProjectEntry, 'id' | 'recordedBy'>) => void }> = ({ onSubmit }) => {
+const ProjectEntryForm: React.FC<{
+  // AUDIT fix B8: the list of Purchase Orders eligible to be linked -- already filtered by the
+  // caller to ones that have actually been placed (not Draft/Pending/Rejected/Cancelled) and
+  // aren't already linked to another entry on this project.
+  purchaseOrders: PurchaseOrder[];
+  vendors: { id: string; name: string }[];
+  onSubmit: (entry: Omit<ProjectEntry, 'id' | 'recordedBy'>) => void;
+}> = ({ purchaseOrders, vendors, onSubmit }) => {
+  const [source, setSource] = useState<'Manual' | 'PurchaseOrder'>('Manual');
+  const [poId, setPoId] = useState('');
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState(0);
   const [date, setDate] = useState(today());
 
+  const vendorName = (id: string) => vendors.find(v => v.id === id)?.name;
+
+  const applyPo = (id: string) => {
+    setPoId(id);
+    const po = purchaseOrders.find(p => p.id === id);
+    if (!po) return;
+    const built = buildEntryFromPo(po, vendorName(po.vendorId));
+    setDescription(built.description);
+    setAmount(built.amount);
+    setDate(built.date);
+  };
+
+  const selectedPo = purchaseOrders.find(p => p.id === poId);
+
   return (
     <div className="space-y-4">
+      <Field label="Source" required>
+        <Select
+          value={source}
+          onChange={e => {
+            const next = e.target.value as 'Manual' | 'PurchaseOrder';
+            setSource(next);
+            if (next === 'Manual') { setPoId(''); setDescription(''); setAmount(0); setDate(today()); }
+          }}
+        >
+          <option value="Manual">Manual Expense</option>
+          <option value="PurchaseOrder">From Purchase Order</option>
+        </Select>
+      </Field>
+
+      {source === 'PurchaseOrder' && (
+        <Field label="Purchase Order" required>
+          {purchaseOrders.length === 0 ? (
+            <p className="text-sm text-text-light italic">No eligible Purchase Order available to link -- it must be Approved or further along, and not already linked to another entry on this project.</p>
+          ) : (
+            <Select value={poId} onChange={e => applyPo(e.target.value)}>
+              <option value="">Select Purchase Order</option>
+              {purchaseOrders.map(po => (
+                <option key={po.id} value={po.id}>{po.poNo} · {vendorName(po.vendorId) || po.vendorId} · {formatCurrency(po.grandTotal)}</option>
+              ))}
+            </Select>
+          )}
+        </Field>
+      )}
+
       <Field label="Date" required><Input type="date" value={date} onChange={e => setDate(e.target.value)} /></Field>
       <Field label="Description / Particulars" required><Input value={description} onChange={e => setDescription(e.target.value)} placeholder="e.g. Cabin woodwork" /></Field>
       <Field label="Amount Spent" required><Input type="number" value={amount} onChange={e => setAmount(Number(e.target.value))} min={0} /></Field>
       <div className="flex justify-end pt-4">
-        <PrimaryButton disabled={!description || amount <= 0 || !date} onClick={() => onSubmit({ description, amount, date })}>
+        <PrimaryButton
+          disabled={!description || amount <= 0 || !date || (source === 'PurchaseOrder' && !selectedPo)}
+          onClick={() => onSubmit(
+            source === 'PurchaseOrder' && selectedPo
+              ? { description, amount, date, source: 'PurchaseOrder', poId: selectedPo.id, poNo: selectedPo.poNo }
+              : { description, amount, date, source: 'Manual' },
+          )}
+        >
           Record Expense
         </PrimaryButton>
       </div>
@@ -230,49 +395,116 @@ const ProjectEntryForm: React.FC<{ onSubmit: (entry: Omit<ProjectEntry, 'id' | '
   );
 };
 
+// AUDIT fix B8 ("split into multiple assets" / "Capitalisation date is forced to today"): one
+// row per asset the project capitalises into (at least one, defaulting to one that pre-fills the
+// whole amount so the common single-asset case needs no extra clicks), each with its own
+// category/department/location and a share of the total that must add up to exactly totalCost,
+// plus a capitalisation date input instead of an implicit "today".
+interface AllocationRow extends AssetAllocation { key: string; depEdited?: boolean }
+
 const CompleteProjectForm: React.FC<{
-  categories: { id: string; name: string }[];
+  categories: AssetCategory[];
+  depreciationRateRules: DepreciationRateRule[];
   departments: { id: string; name: string }[];
   locations: { id: string; name: string }[];
   defaultLocationId: string;
+  startDate: string;
   totalCost: number;
-  onSubmit: (categoryId: string, variantId: string | undefined, locationId: string, departmentId: string) => void;
-}> = ({ categories, departments, locations, defaultLocationId, totalCost, onSubmit }) => {
-  const [categoryId, setCategoryId] = useState('');
-  const [departmentId, setDepartmentId] = useState('');
-  const [locationId, setLocationId] = useState(defaultLocationId);
+  onSubmit: (allocations: AssetAllocation[], capitalizationDate: string) => void;
+}> = ({ categories, depreciationRateRules, departments, locations, defaultLocationId, startDate, totalCost, onSubmit }) => {
+  const [rows, setRows] = useState<AllocationRow[]>([
+    { key: uid('alloc'), categoryId: '', locationId: defaultLocationId, departmentId: '', amount: totalCost },
+  ]);
+  const [capitalizationDate, setCapitalizationDate] = useState(today());
+
+  const updateRow = (key: string, patch: Partial<AllocationRow>) => setRows(prev => prev.map(r => (r.key === key ? { ...r, ...patch } : r)));
+  const addRow = () => setRows(prev => [...prev, { key: uid('alloc'), categoryId: '', locationId: defaultLocationId, departmentId: '', amount: 0 }]);
+  const removeRow = (key: string) => setRows(prev => (prev.length > 1 ? prev.filter(r => r.key !== key) : prev));
+
+  const allocatedTotal = rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const remaining = totalCost - allocatedTotal;
+  const sumMatches = Math.abs(remaining) < 0.01;
+  const depFor = (r: AllocationRow): DepreciationInput => {
+    if (r.depreciation) return r.depreciation;
+    const d = defaultDepreciationFor(categories.find(c => c.id === r.categoryId), depreciationRateRules);
+    return { method: d.method, usefulLifeYears: d.usefulLifeYears, salvageValuePct: d.salvageValuePct };
+  };
+  const allRowsComplete = rows.every(r => r.categoryId && r.locationId && r.departmentId && r.amount > 0 && !validateDepreciationInput(depFor(r)));
+  const dateValid = capitalizationDate >= startDate && capitalizationDate <= today();
 
   return (
     <div className="space-y-4">
-      <div className="p-3 bg-slate-50 border border-border rounded-lg text-sm mb-4">
-        <p className="text-text-light mb-1">Total Capitalised Value</p>
-        <p className="text-lg font-semibold">{formatCurrency(totalCost)}</p>
+      <div className="p-3 bg-slate-50 border border-border rounded-lg text-sm mb-4 flex justify-between items-center">
+        <div>
+          <p className="text-text-light mb-1">Total Capitalised Value</p>
+          <p className="text-lg font-semibold">{formatCurrency(totalCost)}</p>
+        </div>
+        {!sumMatches && (
+          <p className="text-xs text-red-600 font-medium">
+            {remaining > 0 ? `${formatCurrency(remaining)} left to allocate` : `${formatCurrency(-remaining)} over-allocated`}
+          </p>
+        )}
       </div>
 
-      <Field label="Asset Category" required>
-        <Select value={categoryId} onChange={e => setCategoryId(e.target.value)}>
-          <option value="">Select Category</option>
-          {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </Select>
+      <Field label="Capitalisation Date" required hint={`Must be on or after the project's start date (${formatDate(startDate)}) and not in the future.`}>
+        <Input type="date" value={capitalizationDate} min={startDate} max={today()} onChange={e => setCapitalizationDate(e.target.value)} />
       </Field>
 
-      <Field label="Department" required>
-        <Select value={departmentId} onChange={e => setDepartmentId(e.target.value)}>
-          <option value="">Select Department</option>
-          {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-        </Select>
-      </Field>
+      <div className="space-y-3">
+        {rows.map((row, i) => (
+          <div key={row.key} className="border border-border rounded-lg p-3 space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold text-text-light">{rows.length > 1 ? `Asset ${i + 1}` : 'Asset'}</p>
+              {rows.length > 1 && (
+                <button type="button" onClick={() => removeRow(row.key)} className="text-xs text-red-600 hover:underline">Remove</button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Asset Category" required>
+                <Select value={row.categoryId} onChange={e => updateRow(row.key, { categoryId: e.target.value, depreciation: undefined })}>
+                  <option value="">Select Category</option>
+                  {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              </Field>
+              <Field label="Amount" required>
+                <Input type="number" min={0} value={row.amount} onChange={e => updateRow(row.key, { amount: Number(e.target.value) })} />
+              </Field>
+              <Field label="Department" required>
+                <Select value={row.departmentId} onChange={e => updateRow(row.key, { departmentId: e.target.value })}>
+                  <option value="">Select Department</option>
+                  {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </Select>
+              </Field>
+              <Field label="Asset Location" required>
+                <Select value={row.locationId} onChange={e => updateRow(row.key, { locationId: e.target.value })}>
+                  <option value="">Select Location</option>
+                  {locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                </Select>
+              </Field>
+            </div>
+            {row.categoryId && (
+              <DepreciationFields compact value={depFor(row)} category={categories.find(c => c.id === row.categoryId)} rules={depreciationRateRules}
+                onChange={next => updateRow(row.key, { depreciation: next })} />
+            )}
+          </div>
+        ))}
+      </div>
 
-      <Field label="Asset Location" required>
-        <Select value={locationId} onChange={e => setLocationId(e.target.value)}>
-          <option value="">Select Location</option>
-          {locations.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
-        </Select>
-      </Field>
+      <button type="button" onClick={addRow} className="text-sm text-primary font-medium hover:underline flex items-center gap-1">
+        <Icon name="plus" className="w-3.5 h-3.5" /> Split into another asset
+      </button>
 
       <div className="flex justify-end pt-4">
-        <PrimaryButton disabled={!categoryId || !departmentId || !locationId} onClick={() => onSubmit(categoryId, undefined, locationId, departmentId)}>
-          Capitalise Asset
+        <PrimaryButton
+          disabled={!allRowsComplete || !sumMatches || !dateValid}
+          onClick={() => onSubmit(rows.map(({ key, depEdited: _e, ...rest }) => {
+            const cat = categories.find(c => c.id === rest.categoryId);
+            const d = defaultDepreciationFor(cat, depreciationRateRules);
+            const same = !rest.depreciation || sameDepreciation(rest.depreciation, { method: d.method, usefulLifeYears: d.usefulLifeYears, salvageValuePct: d.salvageValuePct });
+            return { ...rest, depreciation: same ? undefined : rest.depreciation };
+          }), capitalizationDate)}
+        >
+          {rows.length > 1 ? `Capitalise ${rows.length} Assets` : 'Capitalise Asset'}
         </PrimaryButton>
       </div>
     </div>

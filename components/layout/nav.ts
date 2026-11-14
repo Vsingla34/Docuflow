@@ -14,8 +14,12 @@ export type PageKey =
   | 'serviceTickets'
   | 'replacements'
   | 'disposals'
+  | 'insuranceClaims'
+  | 'assetRevaluations'
+  | 'consumables'
   | 'audits'
   | 'doa'
+  | 'budgets'
   | 'masters'
   | 'employees'
   | 'activity'
@@ -85,6 +89,12 @@ export const NAV_SECTIONS: NavSection[] = [
       { key: 'serviceTickets', label: 'Repairs & Service', icon: 'wrench', roles: ALL },
       { key: 'replacements', label: 'Replacements', icon: 'swap', roles: OPS },
       { key: 'disposals', label: 'Disposal & Sale', icon: 'trash', roles: OPS },
+      // AUDIT fix C9 ("insurance details and claims").
+      { key: 'insuranceClaims', label: 'Insurance Claims', icon: 'shield', roles: OPS },
+      // AUDIT fix C9 ("impairment and revaluation").
+      { key: 'assetRevaluations', label: 'Impairment & Revaluation', icon: 'alert', roles: OPS },
+      // AUDIT fix C9 ("consumables and low-value items").
+      { key: 'consumables', label: 'Consumables & Low-Value Items', icon: 'box', roles: OPS },
     ],
   },
   {
@@ -92,6 +102,8 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { key: 'audits', label: 'Physical Audit', icon: 'scan', roles: [UserRole.SUPERADMIN, UserRole.AUDITOR, UserRole.ADMIN, UserRole.MANAGEMENT] },
       { key: 'doa', label: 'Delegation of Authority', icon: 'shield', roles: OPS },
+      // AUDIT fix C9 ("capex budget check at requisition").
+      { key: 'budgets', label: 'Capex Budgets', icon: 'receipt', roles: OPS },
     ],
   },
   {
@@ -128,8 +140,12 @@ export const PAGE_PATHS: Record<PageKey, string> = {
   serviceTickets: '/service-tickets',
   replacements: '/replacements',
   disposals: '/disposals',
+  insuranceClaims: '/insurance-claims',
+  assetRevaluations: '/impairment-revaluation',
+  consumables: '/consumables',
   audits: '/audits',
   doa: '/doa',
+  budgets: '/budgets',
   masters: '/masters',
   employees: '/employees',
   activity: '/activity',
@@ -171,8 +187,12 @@ export const PAGE_ROLES: Record<PageKey, UserRole[]> = {
   serviceTickets: ALL,
   replacements: OPS,
   disposals: OPS,
+  insuranceClaims: OPS,
+  assetRevaluations: OPS,
+  consumables: OPS,
   audits: [UserRole.SUPERADMIN, UserRole.AUDITOR, UserRole.ADMIN, UserRole.MANAGEMENT],
   doa: OPS,
+  budgets: OPS,
   masters: [UserRole.SUPERADMIN, UserRole.ADMIN],
   employees: [UserRole.SUPERADMIN, UserRole.ADMIN],
   activity: [UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.MANAGEMENT, UserRole.AUDITOR],
@@ -204,8 +224,12 @@ export const PAGE_PERMISSION_MODULE: Partial<Record<PageKey, PermissionModule>> 
   serviceTickets: 'serviceTickets',
   replacements: 'replacements',
   disposals: 'disposals',
+  insuranceClaims: 'insuranceClaims',
+  assetRevaluations: 'assetRevaluations',
+  consumables: 'consumables',
   audits: 'audits',
   doa: 'doa',
+  budgets: 'budgets',
   masters: 'masters',
   masterUploads: 'masterUploads',
   activity: 'activity',
@@ -224,8 +248,12 @@ export const PAGE_TITLES: Record<PageKey, string> = {
   serviceTickets: 'Repairs & Service Tickets',
   replacements: 'Asset Replacements',
   disposals: 'Disposal & Sale',
+  insuranceClaims: 'Insurance Claims',
+  assetRevaluations: 'Impairment & Revaluation',
+  consumables: 'Consumables & Low-Value Items',
   audits: 'Physical Verification Audits',
   doa: 'Delegation of Authority',
+  budgets: 'Capex Budgets',
   masters: 'Locations, Departments & Vendors',
   employees: 'Employees & User Access',
   activity: 'Activity Log',

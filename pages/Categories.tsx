@@ -72,6 +72,12 @@ const Categories: React.FC = () => {
                       {cat.requiresAmc && <Pill label="AMC" tone="green" />}
                       {cat.requiresSerialNumber && <Pill label="Serial" tone="blue" />}
                       {cat.trackComponents && <Pill label="Components" tone="purple" />}
+                      {/* AUDIT fix B11: at a glance, whether this category's depreciation charge
+                         will actually appear in the journal export (both accounts set), or get
+                         left out of it. */}
+                      {cat.glDepreciationExpenseAccount && cat.glAccumulatedDepreciationAccount
+                        ? <Pill label="GL Mapped" tone="teal" />
+                        : <Pill label="GL Unmapped" tone="amber" />}
                       {!cat.active && <Pill label="Inactive" tone="gray" />}
                     </div>
                   </Td>
@@ -160,6 +166,24 @@ const CategoryModal: React.FC<{ category: AssetCategory; categories: AssetCatego
           <Checkbox label="Requires serial number" checked={form.requiresSerialNumber} onChange={v => setForm({ ...form, requiresSerialNumber: v })} />
           <Checkbox label="Tracks components" checked={form.trackComponents} onChange={v => setForm({ ...form, trackComponents: v })} />
           <Checkbox label="Active" checked={form.active} onChange={v => setForm({ ...form, active: v })} />
+        </div>
+
+        {/* AUDIT fix B11 ("No GL account mapping per category"): these three codes are what the
+           Depreciation Run's journal export (Reports → Depreciation Run) posts this category's
+           charge against -- a category left blank here simply doesn't appear in that export. */}
+        <div className="col-span-2 pt-3 border-t border-border mt-2">
+          <p className="text-xs font-semibold text-text-light mb-2">GL Account Mapping (for the Depreciation Run's journal export)</p>
+          <div className="grid grid-cols-3 gap-4">
+            <Field label="Asset Account" hint="Reserved for a future capitalisation/disposal export">
+              <Input value={form.glAssetAccount || ''} onChange={e => setForm({ ...form, glAssetAccount: e.target.value || undefined })} placeholder="e.g. 1410" />
+            </Field>
+            <Field label="Depreciation Expense Account">
+              <Input value={form.glDepreciationExpenseAccount || ''} onChange={e => setForm({ ...form, glDepreciationExpenseAccount: e.target.value || undefined })} placeholder="e.g. 5010" />
+            </Field>
+            <Field label="Accumulated Depreciation Account">
+              <Input value={form.glAccumulatedDepreciationAccount || ''} onChange={e => setForm({ ...form, glAccumulatedDepreciationAccount: e.target.value || undefined })} placeholder="e.g. 1510" />
+            </Field>
+          </div>
         </div>
       </div>
       <div className="flex justify-end gap-3 pt-5">

@@ -18,6 +18,10 @@ export interface DepreciationSummary {
   annualCharge: number;
   percentDepreciated: number;
   schedule: DepreciationRow[];
+  /** AUDIT fix B5: the method actually used (after any Depreciation Rate Master override), so a
+   *  caller building a depreciation run's ledger rows (lib/depreciationRun.ts) doesn't have to
+   *  re-derive it by separately calling findDepreciationOverride itself. */
+  method: DepreciationMethod;
 }
 
 const monthsElapsed = (from: string, to: string): number => {
@@ -28,39 +32,37 @@ const monthsElapsed = (from: string, to: string): number => {
   return Math.max(0, months + (end.getDate() >= start.getDate() ? 0 : -1));
 };
 
-/**
- * Looks up the centrally-managed rate override for an asset's category, if any (see the
- * Depreciation Rate Master section of the Settings page). Returns undefined when the asset's
- * category has no override row for the requested basis, in which case the asset's own stored
- * fields are used as-is. Defaults to Companies Act, the basis that drives book Net Book Value
- * everywhere outside the Reports page's separate Income Tax column. Rows saved before the
- * Companies Act / Income Tax split (no `rateType` stored) are treated as Companies Act.
- */
+
 export const findDepreciationOverride = (
   categoryId: string | undefined,
   overrides: DepreciationRateRule[] | undefined,
   rateType: DepreciationRateType = DepreciationRateType.CompaniesAct,
-): DepreciationRateRule | undefined =>
-  categoryId
-    ? overrides?.find(o => o.categoryId === categoryId && (o.rateType || DepreciationRateType.CompaniesAct) === rateType)
-    : undefined;
+  asOf: string = today(),
+): DepreciationRateRule | undefined => {
+  if (!categoryId || !overrides) return undefined;
+  const candidates = overrides.filter(
+    o => o.categoryId === categoryId
+      && (o.rateType || DepreciationRateType.CompaniesAct) === rateType
+      && (!o.effectiveFrom || o.effectiveFrom <= asOf),
+  );
+  if (candidates.length === 0) return undefined;
+  return candidates.reduce((latest, row) => ((row.effectiveFrom || '') > (latest.effectiveFrom || '') ? row : latest));
+};
 
-/**
- * Book value of an asset as on a date. SLM spreads the depreciable amount
- * evenly; WDV applies a rate derived from cost, salvage value and useful life.
- *
- * `overrides` is the optional, centrally-managed Depreciation Rate Master (see Settings page):
- * when the asset's category has a row there, its method/usefulLifeYears/salvageValuePct win over
- * whatever is stored on the individual asset record, so a single admin update retroactively
- * re-prices every asset in that category instead of needing each asset re-saved by hand.
- */
+
+
 export const computeDepreciation = (
   asset: Asset,
   asOf: string = today(),
   overrides?: DepreciationRateRule[],
   rateType: DepreciationRateType = DepreciationRateType.CompaniesAct,
 ): DepreciationSummary => {
-  const override = findDepreciationOverride(asset.categoryId, overrides, rateType);
+  // AUDIT fix B5: stop at disposal. Depreciation never continues to accrue past the date an
+  // asset was actually disposed of -- asOf for every calculation below is clamped to whichever
+  // is earlier, the requested date or the disposal date.
+  const effectiveAsOf = asset.disposal?.date && asset.disposal.date < asOf ? asset.disposal.date : asOf;
+
+  const override = findDepreciationOverride(asset.categoryId, overrides, rateType, asOf);
   const depreciationMethod = override?.method ?? asset.depreciationMethod;
   const usefulLifeYears = override?.usefulLifeYears ?? asset.usefulLifeYears;
   const salvageValuePct = override?.salvageValuePct ?? asset.salvageValuePct;
@@ -69,19 +71,20 @@ export const computeDepreciation = (
   const salvageValue = (cost * (salvageValuePct || 0)) / 100;
   const life = Math.max(1, usefulLifeYears || 1);
   const start = asset.capitalizedOn || asset.purchaseDate;
-  const months = Math.min(monthsElapsed(start, asOf), life * 12);
+  const months = Math.min(monthsElapsed(start, effectiveAsOf), life * 12);
   const schedule: DepreciationRow[] = [];
 
   if (depreciationMethod === DepreciationMethod.None) {
     return {
       cost,
       salvageValue,
-      monthsInService: monthsElapsed(start, asOf),
+      monthsInService: monthsElapsed(start, effectiveAsOf),
       accumulated: 0,
       netBookValue: cost,
       annualCharge: 0,
       percentDepreciated: 0,
       schedule,
+      method: depreciationMethod,
     };
   }
 
@@ -90,7 +93,10 @@ export const computeDepreciation = (
   let annualCharge = 0;
 
   if (depreciationMethod === DepreciationMethod.WDV) {
-    const rate = salvageValue > 0 && cost > 0 ? 1 - Math.pow(salvageValue / cost, 1 / life) : 1 - Math.pow(0.05, 1 / life);
+
+    const rate = override?.wdvRatePercent != null
+      ? override.wdvRatePercent / 100
+      : (salvageValue > 0 && cost > 0 ? 1 - Math.pow(salvageValue / cost, 1 / life) : 1 - Math.pow(0.05, 1 / life));
     let opening = cost;
     for (let year = 0; year < life; year += 1) {
       const charge = opening * rate;
@@ -132,12 +138,13 @@ export const computeDepreciation = (
   return {
     cost,
     salvageValue,
-    monthsInService: monthsElapsed(start, asOf),
+    monthsInService: monthsElapsed(start, effectiveAsOf),
     accumulated,
     netBookValue,
     annualCharge,
     percentDepreciated: cost > 0 ? Math.round((accumulated / cost) * 100) : 0,
     schedule,
+    method: depreciationMethod,
   };
 };
 

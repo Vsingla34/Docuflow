@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import jsQR from 'jsqr';
 import Icon from '../icons/Icon';
 
 interface QrScannerModalProps {
@@ -31,6 +30,14 @@ interface QrScannerModalProps {
  * is just a text input that stays focused and submits on Enter — it works identically whether
  * or not the camera succeeded, which is why it's always rendered below, not only in the error
  * state.
+ *
+ * AUDIT fix D5 (Code Review and Change Report, Phase 3): "... on-demand import of exceljs,
+ * qrcode and jsqr." jsQR's decoder is only needed while this modal is actually open -- it used
+ * to be a static top-level import, so it shipped in every user's main bundle even for users who
+ * never scan a QR code at all (e.g. anyone who only ever types a tag in manually, or who uses the
+ * hardware-scanner input below). It's now fetched with a dynamic import() the first time the
+ * modal opens (right before the camera starts), so it loads into its own chunk and only for users
+ * who actually reach this screen.
  */
 const QrScannerModal: React.FC<QrScannerModalProps> = ({ onDetected, onClose }) => {
     const videoRef = useRef<HTMLVideoElement>(null);
@@ -40,6 +47,7 @@ const QrScannerModal: React.FC<QrScannerModalProps> = ({ onDetected, onClose }) 
     const detectedRef = useRef(false);
     const hwInputRef = useRef<HTMLInputElement>(null);
     const stopCameraRef = useRef<() => void>(() => { });
+    const jsQRRef = useRef<typeof import('jsqr').default | null>(null);
 
     const [error, setError] = useState<string | null>(null);
     const [starting, setStarting] = useState(true);
@@ -60,7 +68,8 @@ const QrScannerModal: React.FC<QrScannerModalProps> = ({ onDetected, onClose }) 
             if (cancelled || detectedRef.current) return;
             const video = videoRef.current;
             const canvas = canvasRef.current;
-            if (video && canvas && video.readyState === video.HAVE_ENOUGH_DATA) {
+            const jsQR = jsQRRef.current;
+            if (video && canvas && jsQR && video.readyState === video.HAVE_ENOUGH_DATA) {
                 const ctx = canvas.getContext('2d', { willReadFrequently: true });
                 if (ctx) {
                     canvas.width = video.videoWidth;
@@ -81,6 +90,10 @@ const QrScannerModal: React.FC<QrScannerModalProps> = ({ onDetected, onClose }) 
 
         (async () => {
             try {
+                // Loaded on demand (see the AUDIT fix D5 comment above the component) -- kicked off
+                // in parallel with the camera permission prompt below so the decoder is ready by the
+                // time the first frame comes in, without delaying the getUserMedia request itself.
+                const jsQRModulePromise = import('jsqr');
                 // Prefer the rear camera on phones/tablets, which is what you'd actually point at a
                 // printed asset label; browsers that only have one camera (laptops) ignore this hint.
                 const stream = await navigator.mediaDevices.getUserMedia({
@@ -91,6 +104,7 @@ const QrScannerModal: React.FC<QrScannerModalProps> = ({ onDetected, onClose }) 
                     return;
                 }
                 streamRef.current = stream;
+                jsQRRef.current = (await jsQRModulePromise).default;
                 if (videoRef.current) {
                     videoRef.current.srcObject = stream;
                     await videoRef.current.play();
@@ -133,15 +147,15 @@ const QrScannerModal: React.FC<QrScannerModalProps> = ({ onDetected, onClose }) 
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
-                <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[calc(100vh-2rem)] overflow-hidden flex flex-col">
+                <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between shrink-0">
                     <h3 className="text-lg font-bold text-slate-800">Scan Asset QR Code</h3>
                     <button onClick={onClose} className="text-slate-400 hover:text-slate-600 transition-colors">
                         <Icon name="close" className="w-5 h-5" />
                     </button>
                 </div>
 
-                <div className="p-6">
+                <div className="p-6 overflow-y-auto">
                     {error ? (
                         <div className="p-4 bg-red-50 text-red-600 text-sm rounded-xl border border-red-100 flex items-start gap-2">
                             <Icon name="alert" className="w-5 h-5 shrink-0 mt-0.5" />

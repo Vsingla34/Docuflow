@@ -2,6 +2,8 @@ import {
   ApprovalDocType,
   ApprovalStatus,
   ApprovalStep,
+  ApproverType,
+  Department,
   DoaDelegation,
   DoaRule,
   DocStatus,
@@ -14,7 +16,63 @@ import { nowStamp, today } from './format';
 export interface DoaScope {
   categoryIds?: string[];
   locationIds?: string[];
+  /** AUDIT fix A3: the employee who raised this document -- needed to resolve a
+   *  RequesterManager rule (Employee.reportsTo). Omit when the document type has no single
+   *  "requested by" person (resolveApprovalChain falls back to the rule's plain approverRole,
+   *  same as a rule that isn't RequesterManager at all). */
+  requesterEmployeeId?: string;
+  /** AUDIT fix A3: the department this document belongs to -- needed to resolve a
+   *  DepartmentHead rule (Department.headEmployeeId). Omit the same way as above when there's
+   *  no single owning department (e.g. an AMC contract spanning several assets). */
+  departmentId?: string;
 }
+
+/** AUDIT fix A3: employees/departments master data, needed only to resolve a NamedUser-adjacent
+ *  RequesterManager or DepartmentHead rule to an actual person. Pure and tiny on purpose, same
+ *  reasoning as every other context object in this file. */
+export interface ApproverContext {
+  employees: Employee[];
+  departments: Department[];
+}
+
+/**
+ * AUDIT fix A3: resolves one DoaRule to the specific person/role/custom-role a step should
+ * actually be gated on. `Role` (the default/legacy value) is unchanged -- any user holding
+ * approverRole. NamedUser and CustomRole resolve directly from the rule. RequesterManager and
+ * DepartmentHead resolve from master data (Employee.reportsTo / Department.headEmployeeId); if
+ * either can't be resolved (no requester on record, no manager/head configured), this falls
+ * back to the rule's own approverRole rather than leaving the step with no real gate at all --
+ * a known, intentional simplification for a misconfigured or incomplete record, not a silent
+ * bypass (the step still has SOME approver, it's just back to the coarser role check).
+ */
+const resolveApprover = (
+  rule: DoaRule,
+  context: ApproverContext,
+  requesterEmployeeId?: string,
+  departmentId?: string,
+): { approverRole: UserRole; approverEmployeeId?: string; approverCustomRoleId?: string } => {
+  switch (rule.approverType) {
+    case ApproverType.NamedUser:
+      if (rule.approverUserId) return { approverRole: rule.approverRole, approverEmployeeId: rule.approverUserId };
+      return { approverRole: rule.approverRole };
+    case ApproverType.CustomRole:
+      if (rule.approverCustomRoleId) return { approverRole: rule.approverRole, approverCustomRoleId: rule.approverCustomRoleId };
+      return { approverRole: rule.approverRole };
+    case ApproverType.RequesterManager: {
+      const requester = requesterEmployeeId ? context.employees.find(e => e.id === requesterEmployeeId) : undefined;
+      if (requester?.reportsTo) return { approverRole: rule.approverRole, approverEmployeeId: requester.reportsTo };
+      return { approverRole: rule.approverRole };
+    }
+    case ApproverType.DepartmentHead: {
+      const dept = departmentId ? context.departments.find(d => d.id === departmentId) : undefined;
+      if (dept?.headEmployeeId) return { approverRole: rule.approverRole, approverEmployeeId: dept.headEmployeeId };
+      return { approverRole: rule.approverRole };
+    }
+    case ApproverType.Role:
+    default:
+      return { approverRole: rule.approverRole };
+  }
+};
 
 /**
  * A rule with no category/location list applies to every document. A scoped
@@ -69,25 +127,39 @@ export const forceTopLevelStep = (rules: DoaRule[], docType: ApprovalDocType): A
  * active rule whose value band contains the document amount contributes one
  * step, ordered by level. An empty chain means the document is within the
  * initiating function's own authority and needs no counter-signature.
+ *
+ * AUDIT fix A3: each step is now resolved to a specific approver (named user, requester's
+ * manager, department head, or custom role) AT SUBMISSION -- "Resolve to named approvers at
+ * submission" -- via `context` and `scope`'s requesterEmployeeId/departmentId; a plain Role
+ * rule (the default) still resolves exactly as before. `context` defaults to empty so every
+ * existing caller that hasn't been updated yet keeps compiling and behaving as a Role rule
+ * would (NamedUser/RequesterManager/DepartmentHead rules simply fall back to approverRole until
+ * their caller is updated to pass real employees/departments).
  */
 export const resolveApprovalChain = (
   rules: DoaRule[],
   docType: ApprovalDocType,
   amount: number,
   scope: DoaScope = {},
+  context: ApproverContext = { employees: [], departments: [] },
 ): ApprovalStep[] =>
   rules
     .filter(rule => rule.active && rule.docType === docType)
     .filter(rule => amount >= rule.minAmount && (rule.maxAmount === null || amount <= rule.maxAmount))
     .filter(rule => scopeMatches(rule, scope))
     .sort((a, b) => a.level - b.level)
-    .map(rule => ({
-      level: rule.level,
-      ruleId: rule.id,
-      approverTitle: rule.approverTitle,
-      approverRole: rule.approverRole,
-      status: ApprovalStatus.Pending,
-    }));
+    .map(rule => {
+      const resolved = resolveApprover(rule, context, scope.requesterEmployeeId, scope.departmentId);
+      return {
+        level: rule.level,
+        ruleId: rule.id,
+        approverTitle: rule.approverTitle,
+        approverRole: resolved.approverRole,
+        approverEmployeeId: resolved.approverEmployeeId,
+        approverCustomRoleId: resolved.approverCustomRoleId,
+        status: ApprovalStatus.Pending,
+      };
+    });
 
 /** The step awaiting action, i.e. the lowest level still pending. */
 export const currentStep = (approvals: ApprovalStep[]): ApprovalStep | undefined =>
@@ -117,9 +189,14 @@ export interface ActRight {
 }
 
 /**
- * Decides whether the signed-in user may action the pending step: either the
- * step's role is theirs, or an approver holding that role has delegated it to
- * them for the period. Initiators can never approve their own document.
+ * Decides whether the signed-in user may action the pending step. AUDIT fix A3: a step resolved
+ * to one specific person (`approverEmployeeId`) or custom role (`approverCustomRoleId`) must be
+ * actioned by exactly that person/role -- NOT "any user who happens to hold the step's legacy
+ * approverRole", which was the bug (Department Manager and CFO both mapped to the single
+ * Management role, so any Management user could approve any department's requisition or a
+ * CFO-level step). A plain Role step (neither field set) keeps the original behaviour. Either
+ * way, an approver holding the relevant authority may delegate it to someone else for a period;
+ * initiators can never approve their own document.
  */
 export const canAct = (
   user: User,
@@ -138,12 +215,19 @@ export const canAct = (
     return { allowed: false, reason: 'Initiators cannot approve their own document (segregation of duty).' };
   }
 
-  if (user.role === step.approverRole) return { allowed: true };
+  const holdsStepAuthority = step.approverEmployeeId
+    ? me?.id === step.approverEmployeeId
+    : step.approverCustomRoleId
+      ? !!me && me.customRoleId === step.approverCustomRoleId
+      : user.role === step.approverRole;
+  if (holdsStepAuthority) return { allowed: true };
 
   if (me) {
     const delegation = activeDelegations(options.delegations, options.docType).find(d => {
       if (d.toEmployeeId !== me.id) return false;
       const from = options.employees.find(e => e.id === d.fromEmployeeId);
+      if (step.approverEmployeeId) return d.fromEmployeeId === step.approverEmployeeId;
+      if (step.approverCustomRoleId) return from?.customRoleId === step.approverCustomRoleId;
       return from?.role === step.approverRole;
     });
     if (delegation) {

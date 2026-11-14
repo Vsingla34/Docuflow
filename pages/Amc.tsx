@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { useAssetStore } from '../store/AssetStore';
 import { AmcContract, AmcType, ApprovalDocType, ApprovalStatus, DocStatus, PaymentFrequency } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect } from '../components/ui/Table';
+import { allocateAmcCostPerAsset, allocateAmcCostPerCostCentre } from '../lib/amcAllocation';
+import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
 import { Pill, StatusBadge } from '../components/ui/Badge';
 import { Drawer, Modal } from '../components/ui/Overlay';
-import { Field, Input, Select, TextArea, PrimaryButton, SecondaryButton } from '../components/ui/FormControls';
+import { Field, Input, Select, TextArea, Checkbox, PrimaryButton, SecondaryButton } from '../components/ui/FormControls';
 import { EmptyState } from '../components/ui/EmptyState';
 import ApprovalChain from '../components/ui/ApprovalChain';
 import Icon from '../components/icons/Icon';
@@ -13,10 +15,10 @@ import { useToast } from '../components/ui/Toast';
 import { canEditModule, getCustomRole } from '../lib/permissions';
 
 const Amc: React.FC = () => {
-  const { state, currentUser, me, createAmcContract, actOnAmc, logAmcVisit, renewAmcContract, hasActiveDoaRules } = useAssetStore();
+  const { state, currentUser, me, createAmcContract, actOnAmc, logAmcVisit, renewAmcContract, setAmcAutoRenew, hasActiveDoaRules } = useAssetStore();
   const canEdit = canEditModule(getCustomRole(currentUser, state.customRoles), 'amc');
   const showToast = useToast();
-  const { amcContracts, assets, vendors } = state;
+  const { amcContracts, assets, vendors, departments } = state;
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [selected, setSelected] = useState<AmcContract | null>(null);
@@ -25,6 +27,8 @@ const Amc: React.FC = () => {
   const [renewOpen, setRenewOpen] = useState(false);
 
   const filtered = statusFilter === 'all' ? amcContracts : amcContracts.filter(c => c.status === statusFilter);
+  // AUDIT fix D2: see lib/pagination.ts.
+  const { pageItems: pagedContracts, ...pager } = usePagination(filtered, { resetKey: statusFilter });
   const selectedLive = selected ? amcContracts.find(c => c.id === selected.id) || selected : null;
   const vendorName = (id: string) => vendors.find(v => v.id === id)?.name || '—';
 
@@ -37,11 +41,12 @@ const Amc: React.FC = () => {
 
       {filtered.length === 0 ? <EmptyState icon="shield" title="No AMC contracts" /> : (
         <TableCard>
-          <THead columns={['Contract No.', 'Vendor', 'Type', 'Assets', 'Value', 'Ends', 'Status', '']} />
+          <THead columns={['Contract No.', 'Vendor', 'Type', 'Assets', 'Value', 'Ends', 'Auto-Renew', 'Status', '']} />
           <tbody>
-            {filtered.map(c => {
+            {pagedContracts.map(c => {
               const days = daysFromToday(c.endDate);
               const expiring = c.status === DocStatus.Active && days !== null && days <= c.renewalReminderDays;
+              const alreadyRenewed = amcContracts.some(other => other.renewedFromId === c.id);
               return (
                 <Tr key={c.id} onClick={() => setSelected(c)}>
                   <Td className="font-mono text-xs">{c.contractNo}</Td>
@@ -50,6 +55,7 @@ const Amc: React.FC = () => {
                   <Td>{c.assetIds.length}</Td>
                   <Td className="font-medium">{formatCurrency(c.contractValue)}</Td>
                   <Td>{formatDate(c.endDate)} {expiring && <Pill label={days! < 0 ? 'Expired' : 'Expiring'} tone="red" className="ml-1" />}</Td>
+                  <Td>{c.autoRenew ? <Pill label={alreadyRenewed ? 'Renewal drafted' : 'On'} tone="green" /> : <Pill label="Off" tone="gray" />}</Td>
                   <Td><StatusBadge status={c.status} /></Td>
                   <Td><button className="text-primary text-sm font-semibold">View</button></Td>
                 </Tr>
@@ -57,6 +63,9 @@ const Amc: React.FC = () => {
             })}
           </tbody>
         </TableCard>
+      )}
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
       )}
 
       <Drawer isOpen={!!selectedLive} onClose={() => setSelected(null)} title={selectedLive?.contractNo || ''} subtitle={selectedLive ? `${vendorName(selectedLive.vendorId)} · ${selectedLive.type}` : ''}>
@@ -69,16 +78,62 @@ const Amc: React.FC = () => {
               <dt className="text-text-light">Payment Frequency</dt><dd className="text-right font-medium">{selectedLive.paymentFrequency}</dd>
               <dt className="text-text-light">SLA Response</dt><dd className="text-right font-medium">{selectedLive.slaResponseHours} hrs</dd>
               <dt className="text-text-light">Preventive Visits/Year</dt><dd className="text-right font-medium">{selectedLive.preventiveVisitsPerYear}</dd>
+              <dt className="text-text-light">Renewal Reminder</dt><dd className="text-right font-medium">{selectedLive.renewalReminderDays} days before expiry</dd>
             </dl>
+            {selectedLive.status === DocStatus.Active && !selectedLive.renewedFromId && !amcContracts.some(c => c.renewedFromId === selectedLive.id) && (
+              <div className="border border-border rounded-lg p-3 bg-slate-50">
+                <Checkbox
+                  label="Auto-renew — draft the renewal automatically when nearing expiry"
+                  checked={!!selectedLive.autoRenew}
+                  onChange={v => { setAmcAutoRenew(selectedLive.id, v); showToast(v ? 'Auto-renew turned on.' : 'Auto-renew turned off.'); }}
+                />
+                <p className="text-xs text-text-light mt-1.5">When on, a renewal is drafted automatically {selectedLive.renewalReminderDays} day(s) before this contract expires — it still needs the usual approval sign-off before it takes effect.</p>
+              </div>
+            )}
             <p className="text-sm text-text-light">{selectedLive.coverageNotes}</p>
             <section>
               <h3 className="text-sm font-semibold mb-2">Covered Assets ({selectedLive.assetIds.length})</h3>
-              <div className="flex flex-wrap gap-1.5">
-                {selectedLive.assetIds.map(id => {
-                  const a = assets.find(x => x.id === id);
-                  return a ? <span key={id} className="text-xs font-mono bg-slate-100 rounded px-2 py-1">{a.assetTag}</span> : null;
-                })}
-              </div>
+              {/* AUDIT fix B12 ("AMC cost is not allocated to the assets or cost centres it
+                  covers"): the contract names one lump-sum value, not a per-asset price, so this
+                  is an even split across the covered assets -- a disclosed simplification, not a
+                  priced schedule (see lib/amcAllocation.ts). */}
+              {(() => {
+                const perAsset = allocateAmcCostPerAsset(selectedLive);
+                const shareOf = (id: string) => perAsset.find(p => p.assetId === id)?.share ?? 0;
+                return (
+                  <div className="space-y-1.5">
+                    {selectedLive.assetIds.map(id => {
+                      const a = assets.find(x => x.id === id);
+                      return (
+                        <div key={id} className="text-sm border border-border rounded-lg px-3 py-1.5 flex justify-between items-center">
+                          <span className="font-mono text-xs">{a?.assetTag || id}</span>
+                          <span className="text-xs text-text-light">{formatCurrency(shareOf(id))} / year (even split)</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </section>
+            <section>
+              <h3 className="text-sm font-semibold mb-2">Cost Allocation by Department</h3>
+              {(() => {
+                const perDept = allocateAmcCostPerCostCentre(selectedLive, assets);
+                if (perDept.length === 0) return <p className="text-sm text-text-light">No covered assets with a known department.</p>;
+                return (
+                  <div className="space-y-1.5">
+                    {perDept.map(d => {
+                      const dept = departments.find(x => x.id === d.departmentId);
+                      return (
+                        <div key={d.departmentId} className="text-sm border border-border rounded-lg px-3 py-1.5 flex justify-between items-center">
+                          <span>{dept?.name || d.departmentId} <span className="text-xs text-text-light">({dept?.costCenter || '—'}) · {d.assetCount} asset{d.assetCount === 1 ? '' : 's'}</span></span>
+                          <span className="font-medium">{formatCurrency(d.totalShare)}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </section>
             <section>
               <div className="flex items-center justify-between mb-2">
@@ -109,9 +164,10 @@ const Amc: React.FC = () => {
                 currentUser={currentUser}
                 employees={state.employees}
                 delegations={state.delegations}
-                onDecide={(decision, remarks) => {
-                  actOnAmc(selectedLive.id, decision, remarks);
-                  showToast(`AMC contract ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                onDecide={async (decision, remarks) => {
+                  const res = await actOnAmc(selectedLive.id, decision, remarks);
+                  if (res.ok) showToast(`AMC contract ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                  else showToast(res.error || 'Could not record the decision.', 'error');
                 }}
               />
             </section>
@@ -127,7 +183,7 @@ const Amc: React.FC = () => {
           vendors={vendors}
           assets={assets}
           ownerId={me?.id || currentUser.id}
-          onSubmit={draft => {
+          onSubmit={async draft => {
             // AUDIT fix GOV-01 (extended to AMC Contracts): see Requisitions/PurchaseOrders for
             // the original fix — a document type with zero configured DOA rules would otherwise
             // auto-approve silently regardless of value.
@@ -135,9 +191,13 @@ const Amc: React.FC = () => {
               showToast('No DOA approval rules exist for AMC Contracts yet. Ask your Superadmin to configure Governance → DOA Rules before this can be submitted.', 'error');
               return;
             }
-            createAmcContract(draft);
-            showToast('AMC contract drafted.');
-            setNewOpen(false);
+            try {
+              await createAmcContract(draft);
+              showToast('AMC contract drafted.');
+              setNewOpen(false);
+            } catch (e) {
+              showToast(e instanceof Error ? e.message : 'Could not draft AMC contract.', 'error');
+            }
           }}
         />
       </Modal>
@@ -152,7 +212,15 @@ const Amc: React.FC = () => {
         <Modal isOpen={renewOpen} onClose={() => setRenewOpen(false)} title="Draft AMC Renewal">
           <RenewForm
             contract={selectedLive}
-            onSubmit={updates => { renewAmcContract(selectedLive.id, updates); showToast('Renewal drafted for approval.'); setRenewOpen(false); }}
+            onSubmit={async updates => {
+              try {
+                await renewAmcContract(selectedLive.id, updates);
+                showToast('Renewal drafted for approval.');
+                setRenewOpen(false);
+              } catch (e) {
+                showToast(e instanceof Error ? e.message : 'Could not draft renewal.', 'error');
+              }
+            }}
           />
         </Modal>
       )}
@@ -176,6 +244,7 @@ const NewAmcForm: React.FC<{
   const [slaResponseHours, setSlaResponseHours] = useState(24);
   const [preventiveVisitsPerYear, setPreventiveVisitsPerYear] = useState(2);
   const [coverageNotes, setCoverageNotes] = useState('');
+  const [autoRenew, setAutoRenew] = useState(false);
 
   const toggleAsset = (id: string) => setAssetIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
 
@@ -192,6 +261,7 @@ const NewAmcForm: React.FC<{
         <Field label="Preventive Visits/Year"><Input type="number" min={0} value={preventiveVisitsPerYear} onChange={e => setPreventiveVisitsPerYear(Number(e.target.value))} /></Field>
       </div>
       <Field label="Coverage Notes"><TextArea rows={2} value={coverageNotes} onChange={e => setCoverageNotes(e.target.value)} /></Field>
+      <Checkbox label="Auto-renew — draft the renewal automatically when nearing expiry" checked={autoRenew} onChange={setAutoRenew} />
       <Field label={`Covered Assets (${assetIds.length} selected)`} required>
         <div className="border border-border rounded-lg max-h-48 overflow-y-auto divide-y divide-border">
           {assets.map(a => (
@@ -205,7 +275,7 @@ const NewAmcForm: React.FC<{
       <div className="flex justify-end">
         <PrimaryButton
           disabled={!vendorId || !endDate || assetIds.length === 0}
-          onClick={() => onSubmit({ vendorId, type, assetIds, startDate, endDate, contractValue, paymentFrequency, slaResponseHours, preventiveVisitsPerYear, visits: [], coverageNotes, ownerId, renewalReminderDays: 30 })}
+          onClick={() => onSubmit({ vendorId, type, assetIds, startDate, endDate, contractValue, paymentFrequency, slaResponseHours, preventiveVisitsPerYear, visits: [], coverageNotes, ownerId, renewalReminderDays: 30, autoRenew })}
         >
           Submit AMC Contract
         </PrimaryButton>

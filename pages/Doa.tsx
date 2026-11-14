@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useAssetStore } from '../store/AssetStore';
-import { ApprovalDocType, DoaDelegation, DoaRule, UserRole } from '../types';
+import { ApprovalDocType, ApproverType, CustomRole, DoaDelegation, DoaRule, Employee, UserRole } from '../types';
 import { ListToolbar, TableCard, THead, Tr, Td } from '../components/ui/Table';
 import { Pill } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Overlay';
@@ -13,14 +13,41 @@ import { canEditModule, getCustomRole } from '../lib/permissions';
 
 const emptyRule = (): DoaRule => ({
   id: '', docType: ApprovalDocType.Requisition, level: 1, approverTitle: '', approverRole: UserRole.MANAGEMENT,
+  // AUDIT fix A3: Role is the default -- a brand-new rule behaves exactly like every rule did
+  // before this fix until someone deliberately narrows it.
+  approverType: ApproverType.Role,
   minAmount: 0, maxAmount: null, categoryIds: [], locationIds: [], active: true, effectiveFrom: today(),
 });
+
+/** AUDIT fix A3: one line describing exactly who a rule resolves to, for the matrix table --
+ *  this is what makes "any Management user can approve any department's requisition" visible
+ *  and checkable at a glance, instead of hidden behind a role name that two very different
+ *  approver titles both happen to share. */
+const describeApprover = (rule: DoaRule, employees: Employee[], customRoles: CustomRole[]): string => {
+  switch (rule.approverType) {
+    case ApproverType.NamedUser:
+      return employees.find(e => e.id === rule.approverUserId)?.name || 'Named user (not set)';
+    case ApproverType.CustomRole:
+      return customRoles.find(c => c.id === rule.approverCustomRoleId)?.name || 'Custom role (not set)';
+    case ApproverType.RequesterManager:
+      return "Requester's manager";
+    case ApproverType.DepartmentHead:
+      return 'Department head';
+    case ApproverType.Role:
+    default:
+      return rule.approverRole;
+  }
+};
 
 const Doa: React.FC = () => {
   const { state, currentUser, saveDoaRule, toggleDoaRule, saveDelegation, toggleDelegation } = useAssetStore();
   const showToast = useToast();
   const { doaRules, delegations, employees, categories, locations } = state;
   const canEdit = canEditModule(getCustomRole(currentUser, state.customRoles), 'doa');
+  // Phase 1.4: the authority matrix itself (who approves what, up to what amount) is Admin-only,
+  // enforced in the database too (supabase/43_phase1_hardening.sql). Delegations stay open to
+  // every approver, since delegating your own authority is part of the job.
+  const canEditRules = canEdit && (currentUser.role === UserRole.ADMIN || currentUser.role === UserRole.SUPERADMIN);
 
   const [tab, setTab] = useState<'matrix' | 'delegations'>('matrix');
   const [ruleModal, setRuleModal] = useState<DoaRule | null>(null);
@@ -42,20 +69,24 @@ const Doa: React.FC = () => {
       {tab === 'matrix' ? (
         <>
           <ListToolbar title="Delegation of Authority Matrix" count={doaRules.length}>
-            {canEdit && <PrimaryButton icon={<Icon name="plus" className="w-4 h-4" />} onClick={() => setRuleModal(emptyRule())}>New Rule</PrimaryButton>}
+            {canEditRules && <PrimaryButton icon={<Icon name="plus" className="w-4 h-4" />} onClick={() => setRuleModal(emptyRule())}>New Rule</PrimaryButton>}
           </ListToolbar>
           <div className="space-y-6">
             {grouped.filter(g => g.rules.length > 0).map(g => (
               <div key={g.docType} className="bg-card rounded-xl shadow-sm overflow-hidden">
                 <div className="px-4 py-3 border-b border-border bg-slate-50 font-semibold text-sm">{g.docType}</div>
                 <table className="w-full text-left text-sm">
-                  <THead columns={['Level', 'Approver', 'Role', 'Value Band', 'Scope', 'Active', '']} />
+                  <THead columns={['Level', 'Title', 'Resolves To', 'Value Band', 'Scope', 'Active', '']} />
                   <tbody>
                     {g.rules.map(r => (
                       <Tr key={r.id}>
                         <Td>L{r.level}</Td>
                         <Td className="font-medium">{r.approverTitle}</Td>
-                        <Td>{r.approverRole}</Td>
+                        {/* AUDIT fix A3: shows exactly who this rule resolves to -- a named
+                            person, a custom role, the requester's manager, or a department head
+                            -- not just a UserRole that several very different titles could all
+                            map to. */}
+                        <Td>{describeApprover(r, employees, state.customRoles || [])}</Td>
                         <Td>{formatCurrency(r.minAmount)} {r.maxAmount ? `– ${formatCurrency(r.maxAmount)}` : 'and above'}</Td>
                         <Td>
                           {r.categoryIds.length === 0 && r.locationIds.length === 0 ? <span className="text-text-light">All</span> : (
@@ -66,11 +97,15 @@ const Doa: React.FC = () => {
                           )}
                         </Td>
                         <Td>
-                          <button onClick={() => toggleDoaRule(r.id, !r.active)}>
+                          {canEditRules ? (
+                            <button onClick={() => toggleDoaRule(r.id, !r.active)}>
+                              <Pill label={r.active ? 'Active' : 'Inactive'} tone={r.active ? 'green' : 'gray'} />
+                            </button>
+                          ) : (
                             <Pill label={r.active ? 'Active' : 'Inactive'} tone={r.active ? 'green' : 'gray'} />
-                          </button>
+                          )}
                         </Td>
-                        <Td><LinkButton onClick={() => setRuleModal(r)}>Edit</LinkButton></Td>
+                        <Td>{canEditRules && <LinkButton onClick={() => setRuleModal(r)}>Edit</LinkButton>}</Td>
                       </Tr>
                     ))}
                   </tbody>
@@ -114,6 +149,8 @@ const Doa: React.FC = () => {
           rule={ruleModal}
           categories={categories}
           locations={locations}
+          employees={employees}
+          customRoles={state.customRoles}
           onClose={() => setRuleModal(null)}
           onSave={rule => { saveDoaRule(rule); showToast('DOA rule saved.'); setRuleModal(null); }}
         />
@@ -130,10 +167,20 @@ const Doa: React.FC = () => {
   );
 };
 
-const RuleModal: React.FC<{ rule: DoaRule; categories: { id: string; name: string }[]; locations: { id: string; name: string }[]; onClose: () => void; onSave: (r: DoaRule) => void }> = ({ rule, categories, locations, onClose, onSave }) => {
+const RuleModal: React.FC<{
+  rule: DoaRule;
+  categories: { id: string; name: string }[];
+  locations: { id: string; name: string }[];
+  employees: Employee[];
+  customRoles: CustomRole[];
+  onClose: () => void;
+  onSave: (r: DoaRule) => void;
+}> = ({ rule, categories, locations, employees, customRoles, onClose, onSave }) => {
   const [form, setForm] = useState(rule);
   const toggleCat = (id: string) => setForm(f => ({ ...f, categoryIds: f.categoryIds.includes(id) ? f.categoryIds.filter(x => x !== id) : [...f.categoryIds, id] }));
   const toggleLoc = (id: string) => setForm(f => ({ ...f, locationIds: f.locationIds.includes(id) ? f.locationIds.filter(x => x !== id) : [...f.locationIds, id] }));
+  // AUDIT fix A3: approverType defaults to Role for a rule saved before this fix existed.
+  const approverType = form.approverType || ApproverType.Role;
 
   return (
     <Modal isOpen onClose={onClose} title={rule.id ? 'Edit DOA Rule' : 'New DOA Rule'} wide>
@@ -146,6 +193,47 @@ const RuleModal: React.FC<{ rule: DoaRule; categories: { id: string; name: strin
         <Field label="Max Amount (₹)" hint="Leave blank for 'and above'"><Input type="number" min={0} value={form.maxAmount ?? ''} onChange={e => setForm({ ...form, maxAmount: e.target.value === '' ? null : Number(e.target.value) })} /></Field>
         <Field label="Effective From"><Input type="date" value={form.effectiveFrom} onChange={e => setForm({ ...form, effectiveFrom: e.target.value })} /></Field>
         <Field label="Active"><div className="pt-2"><Checkbox label="Rule is active" checked={form.active} onChange={v => setForm({ ...form, active: v })} /></div></Field>
+      </div>
+
+      <div className="border-t border-border pt-4 mt-4">
+        {/* AUDIT fix A3 ("Fix: approver types: named user, custom role, requester's manager,
+            department head. Resolve to named approvers at submission"): Role keeps today's
+            exact behaviour (anyone with Approver Role above) -- this only narrows a step when
+            that's genuinely what the rule should mean, e.g. a CFO-level step should name the
+            CFO, not just "Management". */}
+        <Field label="Resolves To" hint="Role: anyone holding the role above. Everything else narrows the step to one specific person, resolved when the document is submitted.">
+          <Select value={approverType} onChange={e => setForm({ ...form, approverType: e.target.value as ApproverType, approverUserId: undefined, approverCustomRoleId: undefined })}>
+            {Object.values(ApproverType).map(t => <option key={t} value={t}>{t}</option>)}
+          </Select>
+        </Field>
+        {approverType === ApproverType.NamedUser && (
+          <Field label="Named User" required className="mt-3">
+            <Select value={form.approverUserId || ''} onChange={e => setForm({ ...form, approverUserId: e.target.value })}>
+              <option value="">Select an employee…</option>
+              {employees.map(e => <option key={e.id} value={e.id}>{e.name} ({e.designation})</option>)}
+            </Select>
+          </Field>
+        )}
+        {approverType === ApproverType.CustomRole && (
+          <Field label="Custom Role" required className="mt-3">
+            <Select value={form.approverCustomRoleId || ''} onChange={e => setForm({ ...form, approverCustomRoleId: e.target.value })}>
+              <option value="">Select a custom role…</option>
+              {customRoles.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </Select>
+          </Field>
+        )}
+        {approverType === ApproverType.RequesterManager && (
+          <p className="text-xs text-text-light mt-2">
+            Resolved from the requester's own Employee record (Reports To) when the document is submitted.
+            If a requester has no manager on file, this falls back to Approver Role above.
+          </p>
+        )}
+        {approverType === ApproverType.DepartmentHead && (
+          <p className="text-xs text-text-light mt-2">
+            Resolved from the document's department (Department → Head) when it's submitted.
+            If the department has no head configured, this falls back to Approver Role above.
+          </p>
+        )}
       </div>
       <Field label="Scope to Categories (optional — empty = all)" className="mt-4">
         <div className="border border-border rounded-lg max-h-32 overflow-y-auto p-2 flex flex-wrap gap-1.5">
@@ -168,7 +256,14 @@ const RuleModal: React.FC<{ rule: DoaRule; categories: { id: string; name: strin
       <Field label="Notes" className="mt-4"><TextArea rows={2} value={form.notes || ''} onChange={e => setForm({ ...form, notes: e.target.value })} /></Field>
       <div className="flex justify-end gap-3 pt-5">
         <SecondaryButton onClick={onClose}>Cancel</SecondaryButton>
-        <PrimaryButton disabled={!form.approverTitle} onClick={() => onSave({ ...form, id: form.id || uid('doa') })}>Save Rule</PrimaryButton>
+        <PrimaryButton
+          disabled={!form.approverTitle
+            || (approverType === ApproverType.NamedUser && !form.approverUserId)
+            || (approverType === ApproverType.CustomRole && !form.approverCustomRoleId)}
+          onClick={() => onSave({ ...form, id: form.id || uid('doa') })}
+        >
+          Save Rule
+        </PrimaryButton>
       </div>
     </Modal>
   );

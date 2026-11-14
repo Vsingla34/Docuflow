@@ -56,11 +56,16 @@ const ASSET_STATUS_TONE: Record<string, keyof typeof TONE_CLASSES> = {
   [AssetStatus.InTransit]: 'blue',
   [AssetStatus.IssuedOut]: 'indigo',
   [AssetStatus.AwaitingDisposal]: 'purple',
+  // AUDIT fix C9 ("leased-in and loaned-out assets").
+  [AssetStatus.OnLoan]: 'teal',
   [AssetStatus.Sold]: 'gray',
   [AssetStatus.Scrapped]: 'gray',
   [AssetStatus.WrittenOff]: 'red',
   [AssetStatus.Lost]: 'red',
   [AssetStatus.Retired]: 'gray',
+  // AUDIT fix C9 ("asset split or merge").
+  [AssetStatus.Split]: 'gray',
+  [AssetStatus.Merged]: 'gray',
 };
 
 export const AssetStatusBadge: React.FC<{ status: AssetStatus; className?: string }> = ({ status, className }) => (

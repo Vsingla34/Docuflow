@@ -69,12 +69,16 @@ export const SEED_LOCATIONS: AssetLocation[] = [
   { id: 'loc-chn', code: 'CHN', name: 'Chennai Client Site', type: LocationType.ClientSite, address: 'Tidel Park, Taramani', city: 'Chennai', state: 'Tamil Nadu' },
 ];
 
+// AUDIT fix B2: `state` added so the place-of-supply demo actually shows both outcomes -- Dell/
+// CoolCare/OfficeFirst/SecureMove are Maharashtra (same state as Head Office and the Pune
+// warehouse -> intra-state, CGST+SGST), Apex Fleet is Karnataka (different state from most
+// delivery locations -> inter-state, IGST).
 export const SEED_VENDORS: Vendor[] = [
-  { id: 'ven-dell', code: 'VEN-01', name: 'Dell Technologies India Pvt Ltd', gstin: '27AAECD1234F1Z5', contactPerson: 'Suresh Iyer', email: 'accounts@delltech.example.in', phone: '022-6612-3000', address: 'World Trade Centre, Mumbai', services: ['Laptops', 'Desktops', 'Networking Equipment', 'IT AMC'], isAmcPartner: true, rating: 4.5, status: VendorStatus.Active },
-  { id: 'ven-coolcare', code: 'VEN-02', name: 'CoolCare Engineering Services', gstin: '27AACCC5678G1Z2', contactPerson: 'Ramesh Pillai', email: 'service@coolcare.example.in', phone: '022-4123-8800', address: 'Andheri East, Mumbai', services: ['HVAC Installation', 'AC AMC'], isAmcPartner: true, rating: 4.2, status: VendorStatus.Active },
-  { id: 'ven-fleet', code: 'VEN-03', name: 'Apex Fleet Solutions', gstin: '29AAEFA4321H1Z9', contactPerson: 'Ganesh Rao', email: 'fleet@apexfleet.example.in', phone: '080-4567-1200', address: 'Whitefield, Bengaluru', services: ['Vehicle Leasing', 'Vehicle Maintenance'], isAmcPartner: true, rating: 4.0, status: VendorStatus.Active },
-  { id: 'ven-office', code: 'VEN-04', name: 'OfficeFirst Interiors', gstin: '27AAOFI8765I1Z3', contactPerson: 'Priyanka Shetty', email: 'sales@officefirst.example.in', phone: '022-2988-4400', address: 'Lower Parel, Mumbai', services: ['Office Furniture', 'Interior Fit-outs'], isAmcPartner: false, rating: 3.8, status: VendorStatus.Active },
-  { id: 'ven-secure', code: 'VEN-05', name: 'SecureMove Logistics', gstin: '27AASML2468J1Z7', contactPerson: 'Manoj Tiwari', email: 'ops@securemove.example.in', phone: '022-3311-9900', address: 'Bhandup, Mumbai', services: ['Courier', 'Relocation'], isAmcPartner: false, rating: 2.6, status: VendorStatus.Blacklisted },
+  { id: 'ven-dell', code: 'VEN-01', name: 'Dell Technologies India Pvt Ltd', gstin: '27AAECD1234F1Z5', contactPerson: 'Suresh Iyer', email: 'accounts@delltech.example.in', phone: '022-6612-3000', address: 'World Trade Centre, Mumbai', state: 'Maharashtra', services: ['Laptops', 'Desktops', 'Networking Equipment', 'IT AMC'], isAmcPartner: true, rating: 4.5, status: VendorStatus.Active },
+  { id: 'ven-coolcare', code: 'VEN-02', name: 'CoolCare Engineering Services', gstin: '27AACCC5678G1Z2', contactPerson: 'Ramesh Pillai', email: 'service@coolcare.example.in', phone: '022-4123-8800', address: 'Andheri East, Mumbai', state: 'Maharashtra', services: ['HVAC Installation', 'AC AMC'], isAmcPartner: true, rating: 4.2, status: VendorStatus.Active },
+  { id: 'ven-fleet', code: 'VEN-03', name: 'Apex Fleet Solutions', gstin: '29AAEFA4321H1Z9', contactPerson: 'Ganesh Rao', email: 'fleet@apexfleet.example.in', phone: '080-4567-1200', address: 'Whitefield, Bengaluru', state: 'Karnataka', services: ['Vehicle Leasing', 'Vehicle Maintenance'], isAmcPartner: true, rating: 4.0, status: VendorStatus.Active },
+  { id: 'ven-office', code: 'VEN-04', name: 'OfficeFirst Interiors', gstin: '27AAOFI8765I1Z3', contactPerson: 'Priyanka Shetty', email: 'sales@officefirst.example.in', phone: '022-2988-4400', address: 'Lower Parel, Mumbai', state: 'Maharashtra', services: ['Office Furniture', 'Interior Fit-outs'], isAmcPartner: false, rating: 3.8, status: VendorStatus.Active },
+  { id: 'ven-secure', code: 'VEN-05', name: 'SecureMove Logistics', gstin: '27AASML2468J1Z7', contactPerson: 'Manoj Tiwari', email: 'ops@securemove.example.in', phone: '022-3311-9900', address: 'Bhandup, Mumbai', state: 'Maharashtra', services: ['Courier', 'Relocation'], isAmcPartner: false, rating: 2.6, status: VendorStatus.Blacklisted },
 ];
 
 export const SEED_EMPLOYEES: Employee[] = [
@@ -873,9 +877,26 @@ export const SEED_COUNTERS: Record<string, number> = {
   'TAG-VEH-HO': 2,
 };
 
+// AUDIT fix B2: seed a small, realistic tax code master instead of leaving it empty -- an empty
+// master would make convertRequisitionToPo fall back to 0% on every demo PO, which looks broken
+// rather than illustrating the fix. "GST18-STD" is marked isDefault so the demo behaves the same
+// way the old hard-coded 18% did; "GST28-MV" shows an ITC-ineligible rate (motor vehicles, Section
+// 17(5)) actually flowing into an asset's capitalised cost on a GRN.
+const SEED_TAX_CODES: AssetState['taxCodes'] = [
+  { id: 'tax-gst18-std', code: 'GST18-STD', description: 'Standard rate — IT equipment, furniture, general goods', hsnSac: '8471', ratePercent: 18, itcEligible: true, isDefault: true, active: true },
+  { id: 'tax-gst12-std', code: 'GST12-STD', description: 'Reduced rate — select capital goods', hsnSac: '8479', ratePercent: 12, itcEligible: true, isDefault: false, active: true },
+  { id: 'tax-gst28-mv', code: 'GST28-MV', description: 'Motor vehicles — ITC blocked under Section 17(5)', hsnSac: '8703', ratePercent: 28, itcEligible: false, isDefault: false, active: true },
+];
+
 export const buildSeedState = (): AssetState => ({
   numberingRules: DEFAULT_NUMBERING_RULES,
   depreciationRateRules: [],
+  // AUDIT fix B5: no periods have ever been run in seed data -- depreciation starts out as pure
+  // live estimate, same as before this fix, until someone actually posts a period.
+  depreciationPeriods: [],
+  depreciationLedger: [],
+  budgets: [],
+  taxCodes: SEED_TAX_CODES,
   employees: SEED_EMPLOYEES,
   departments: SEED_DEPARTMENTS,
   locations: SEED_LOCATIONS,
@@ -901,4 +922,11 @@ export const buildSeedState = (): AssetState => ({
   amcVisits: [],
   activity: SEED_ACTIVITY,
   counters: SEED_COUNTERS,
+  insuranceClaims: [], // AUDIT fix C9
+  assetRevaluations: [], // AUDIT fix C9
+  consumables: [], // AUDIT fix C9 ("consumables and low-value items")
+  meterReadings: [], // AUDIT fix C9 ("meter or usage readings")
+  pmVisits: [], // AUDIT fix C9 ("preventive maintenance without AMC")
+  vendorQuotations: [], // AUDIT fix C9 ("vendor quotations")
+  assetReservations: [], // AUDIT fix C9 ("reservation or check-out")
 });

@@ -2,7 +2,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAssetStore } from '../store/AssetStore';
 import { Employee, EmployeeStatus, UserRole, CustomRole } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, SearchInput, FilterSelect } from '../components/ui/Table';
+import { ListToolbar, TableCard, THead, Tr, Td, SearchInput, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
 import { Pill } from '../components/ui/Badge';
 import { Modal } from '../components/ui/Overlay';
 import { Field, Input, Select, PrimaryButton, SecondaryButton, LinkButton } from '../components/ui/FormControls';
@@ -44,6 +45,9 @@ const Employees: React.FC = () => {
     const matchesRole = roleFilter === 'all' || e.role === roleFilter;
     return matchesSearch && matchesRole;
   });
+
+  // AUDIT fix D2: an organization's employee list can run into the hundreds -- see lib/pagination.ts.
+  const { pageItems: pagedEmployees, ...pager } = usePagination(filtered, { resetKey: `${search}|${roleFilter}` });
 
   const assetCount = (id: string) => assets.filter(a => a.custodianId === id).length;
 
@@ -87,7 +91,7 @@ const Employees: React.FC = () => {
       <TableCard>
         <THead columns={['Code', 'Name', 'Designation', 'Department', 'Location', 'System Role', 'Status', 'Assets Held', '']} />
         <tbody>
-          {filtered.map(e => (
+          {pagedEmployees.map(e => (
             <Tr key={e.id}>
               <Td className="font-mono text-xs">{e.code}</Td>
               <Td>
@@ -110,11 +114,14 @@ const Employees: React.FC = () => {
                 <div className="flex gap-3">
                   <LinkButton onClick={() => setModal(e)}>Edit</LinkButton>
                   <button
-                    onClick={() => {
-                      if (window.confirm(`Are you sure you want to delete ${e.name}?`)) {
-                        deleteEmployee(e.id);
-                        showToast(`${e.name} deleted.`);
-                      }
+                    onClick={async () => {
+                      if (!window.confirm(`Are you sure you want to delete ${e.name}?`)) return;
+                      // AUDIT fix C6: deleteEmployee can now refuse (still a custodian, or
+                      // referenced on an open document) -- surface that instead of assuming it
+                      // always succeeds.
+                      const res = await deleteEmployee(e.id);
+                      if (res.ok) showToast(`${e.name} deleted.`);
+                      else showToast(res.error || 'Failed to delete employee.', 'error');
                     }}
                     className="text-red-500 hover:text-red-700 font-medium text-sm"
                   >
@@ -126,6 +133,9 @@ const Employees: React.FC = () => {
           ))}
         </tbody>
       </TableCard>
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
+      )}
 
       {modal && (
         <EmployeeModal
@@ -154,7 +164,11 @@ const Employees: React.FC = () => {
               }
               showToast('System login created successfully!', 'success');
             }
-            saveEmployee(emp);
+            // AUDIT fix C6: saveEmployee can now refuse a save that marks someone Exited while
+            // they're still a custodian of record -- surface that instead of closing the modal
+            // and claiming success regardless.
+            const res = await saveEmployee(emp);
+            if (!res.ok) { showToast(res.error || 'Could not save employee.', 'error'); return; }
             showToast('Employee saved.');
             setModal(null);
           }}

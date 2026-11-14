@@ -39,7 +39,7 @@ const CompanyManagement: React.FC = () => {
   const handleCreateCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCompanyName || !newCompanyCode) return;
-    
+
     setCreatingLoading(true);
     try {
       // 1. Insert Company
@@ -48,14 +48,14 @@ const CompanyManagement: React.FC = () => {
         .insert({ name: newCompanyName, code: newCompanyCode.toUpperCase() })
         .select()
         .single();
-        
+
       if (cErr) throw cErr;
 
       // 2. Assign Superadmin to the new company
       const { error: ucErr } = await supabase
         .from('user_companies')
         .insert({ user_id: currentUser.id, company_id: company.id });
-        
+
       if (ucErr) throw ucErr;
 
       showToast('Company created successfully', 'success');
@@ -77,8 +77,8 @@ const CompanyManagement: React.FC = () => {
           <h1 className="text-2xl font-bold text-text-main">Company Management</h1>
           <p className="text-sm text-text-light mt-1">Manage isolated workspaces and tenant companies.</p>
         </div>
-        <button 
-          onClick={() => setIsCreating(true)} 
+        <button
+          onClick={() => setIsCreating(true)}
           className="flex items-center gap-2 px-4 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary/90 transition-colors shadow-sm"
         >
           <Icon name="plus" className="w-5 h-5" />
@@ -132,15 +132,15 @@ const CompanyManagement: React.FC = () => {
       {/* Create Company Modal */}
       {isCreating && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden transform transition-all">
-            <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[calc(100vh-2rem)] overflow-hidden flex flex-col transform transition-all">
+            <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between shrink-0">
               <h3 className="text-lg font-bold text-slate-800">Create New Company</h3>
               <button onClick={() => setIsCreating(false)} className="text-slate-400 hover:text-slate-600 transition-colors">
                 <Icon name="close" className="w-5 h-5" />
               </button>
             </div>
-            
-            <form onSubmit={handleCreateCompany} className="p-6">
+
+            <form onSubmit={handleCreateCompany} className="p-6 overflow-y-auto">
               <div className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Company Name</label>

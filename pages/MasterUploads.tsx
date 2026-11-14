@@ -86,9 +86,11 @@ const MasterUploads: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
   const canManage = (currentUser.role === UserRole.SUPERADMIN || currentUser.role === UserRole.ADMIN || currentUser.role === UserRole.MANAGEMENT)
     && canEditModule(customRole, 'masterUploads');
 
-  // Saved passwords for a "Users" upload, fetched on demand when its row is expanded.
+  // Phase 1.5: accounts created by a "Users" upload, fetched on demand when its row is expanded.
+  // Only the email is read back; passwords are never stored (see supabase/43_phase1_hardening.sql)
+  // and are shown once, right after the upload, in the card driven by `generatedCredentials`.
   // undefined = not fetched yet, 'loading' = fetch in flight, array = loaded (possibly empty).
-  const [credentialsByUpload, setCredentialsByUpload] = useState<Record<string, { email: string; tempPassword: string }[] | 'loading'>>({});
+  const [credentialsByUpload, setCredentialsByUpload] = useState<Record<string, { email: string }[] | 'loading'>>({});
 
   const toggleHistoryCredentials = useCallback(async (uploadId: string) => {
     if (credentialsByUpload[uploadId] !== undefined) {
@@ -102,7 +104,7 @@ const MasterUploads: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
     setCredentialsByUpload(prev => ({ ...prev, [uploadId]: 'loading' }));
     const { data, error } = await supabase
       .from('upload_credentials')
-      .select('email, temp_password')
+      .select('email')
       .eq('upload_id', uploadId)
       .order('email');
     if (error) {
@@ -114,7 +116,7 @@ const MasterUploads: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
       });
       return;
     }
-    setCredentialsByUpload(prev => ({ ...prev, [uploadId]: (data || []).map(d => ({ email: d.email, tempPassword: d.temp_password })) }));
+    setCredentialsByUpload(prev => ({ ...prev, [uploadId]: (data || []).map(d => ({ email: d.email })) }));
   }, [credentialsByUpload, showToast]);
 
   const loadHistory = useCallback(async () => {
@@ -306,16 +308,14 @@ const MasterUploads: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
       }
 
       if (newCredentials.length > 0) {
-        // Persist the generated temp passwords against this upload so they can be pulled back up
-        // from Upload History later — previously they only ever lived in `generatedCredentials`
-        // component state, so navigating away (or a page refresh) lost them for good with no way
-        // to hand them to the affected users short of resetting every password again.
+        // Phase 1.5: record WHICH accounts this upload created, never their passwords. The
+        // placeholder keeps the (NOT NULL) column filled; the database also blanks it on insert.
+        // The real passwords are shown once below and then exist only in component memory.
         const { error: credError } = await supabase.from('upload_credentials').insert(
-          newCredentials.map(c => ({ upload_id: uploadId, email: c.email, temp_password: c.tempPassword })),
+          newCredentials.map(c => ({ upload_id: uploadId, email: c.email, temp_password: '***' })),
         );
         if (credError) {
-          console.error('Failed to save generated passwords to upload history', credError);
-          showToast(`Users created, but the passwords below could not be saved to history: ${credError.message}`, 'error');
+          console.error('Failed to record created accounts in upload history', credError);
         }
       }
 
@@ -470,7 +470,23 @@ const MasterUploads: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
                     </tbody>
                   </table>
                 </div>
-                <SecondaryButton onClick={() => setGeneratedCredentials([])}>I've saved these — dismiss</SecondaryButton>
+                <div className="flex flex-wrap gap-2">
+                  <SecondaryButton
+                    onClick={() => {
+                      const csv = ['Email,Temporary password', ...generatedCredentials.map(c => `"${c.email.replace(/"/g, '""')}","${c.tempPassword.replace(/"/g, '""')}"`)].join('\n');
+                      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'new_user_passwords.csv';
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    icon={<Icon name="download" className="w-4 h-4" />}
+                  >
+                    Download CSV (one time)
+                  </SecondaryButton>
+                  <SecondaryButton onClick={() => setGeneratedCredentials([])}>I've saved these — dismiss</SecondaryButton>
+                </div>
               </div>
             )}
           </div>
@@ -519,7 +535,7 @@ const MasterUploads: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
                           <button
                             onClick={() => toggleHistoryCredentials(h.id)}
                             className="p-2 text-slate-500 hover:text-primary hover:bg-slate-100 rounded-lg transition-colors"
-                            title="View saved temporary passwords from this upload"
+                            title="Accounts created by this upload"
                           >
                             <Icon name="key" className="w-5 h-5" />
                           </button>
@@ -536,27 +552,25 @@ const MasterUploads: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
                     {creds !== undefined && (
                       <div className="px-4 pb-4">
                         {creds === 'loading' ? (
-                          <p className="text-xs text-text-light">Loading passwords…</p>
+                          <p className="text-xs text-text-light">Loading accounts…</p>
                         ) : creds.length === 0 ? (
-                          <p className="text-xs text-text-light">No passwords were saved for this upload (either "Create Login Accounts" was off, or this upload predates password history).</p>
+                          <p className="text-xs text-text-light">No login accounts were recorded for this upload ("Create Login Accounts" was off, or the upload predates this record).</p>
                         ) : (
-                          <div className="bg-red-50 border border-red-200 rounded-lg p-3">
-                            <p className="text-xs text-red-700 mb-2">
-                              These were each account's FIRST-login password — if someone has already signed in and set their own password, this one no longer works for them.
+                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                            <p className="text-xs text-slate-600 mb-2">
+                              Passwords are not stored. If someone has lost theirs, use Reset Password in User Management to issue a new one.
                             </p>
                             <div className="max-h-48 overflow-y-auto">
                               <table className="w-full text-sm">
                                 <thead>
-                                  <tr className="text-left text-red-700">
-                                    <th className="pb-1 pr-4 font-medium">Email</th>
-                                    <th className="pb-1 font-medium">Temporary password</th>
+                                  <tr className="text-left text-slate-600">
+                                    <th className="pb-1 pr-4 font-medium">Account created</th>
                                   </tr>
                                 </thead>
                                 <tbody>
                                   {creds.map(c => (
-                                    <tr key={c.email} className="border-t border-red-200">
-                                      <td className="py-1 pr-4 text-red-900">{c.email}</td>
-                                      <td className="py-1 font-mono text-red-900">{c.tempPassword}</td>
+                                    <tr key={c.email} className="border-t border-slate-200">
+                                      <td className="py-1 pr-4 text-slate-800">{c.email}</td>
                                     </tr>
                                   ))}
                                 </tbody>

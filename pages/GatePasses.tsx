@@ -1,21 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import { useAssetStore } from '../store/AssetStore';
 import { ApprovalDocType, ApprovalStatus, AssetStatus, DocStatus, GatePass, GatePassPurpose, GatePassType } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect } from '../components/ui/Table';
+import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
 import { Pill, StatusBadge } from '../components/ui/Badge';
 import { Drawer, Modal } from '../components/ui/Overlay';
-import { Field, Input, Select, TextArea, PrimaryButton } from '../components/ui/FormControls';
+import { Field, Input, Select, TextArea, PrimaryButton, SecondaryButton } from '../components/ui/FormControls';
 import { EmptyState } from '../components/ui/EmptyState';
 import ApprovalChain from '../components/ui/ApprovalChain';
 import Icon from '../components/icons/Icon';
 import { formatCurrency, formatDate, daysFromToday, today } from '../lib/format';
+import { printGatePass } from '../lib/documentPrint';
 import { useToast } from '../components/ui/Toast';
 import { canEditModule, getCustomRole } from '../lib/permissions';
+// AUDIT fix C1 ("One asset in several open documents"): hide an asset already claimed by an
+// open transfer/gate pass/disposal/replacement from this picker, instead of only finding out
+// at submit time (createGatePass's matching guard in store/AssetStore.tsx).
+import { isAssetLocked } from '../lib/assetLock';
 
 const OUT_ELIGIBLE = [AssetStatus.InStore, AssetStatus.InUse, AssetStatus.AwaitingDisposal, AssetStatus.UnderRepair];
 
 const GatePasses: React.FC = () => {
-  const { state, currentUser, me, createGatePass, actOnGatePass, issueGatePass, returnGatePass, hasActiveDoaRules } = useAssetStore();
+  const { state, currentUser, me, createGatePass, actOnGatePass, issueGatePass, returnGatePass, hasActiveDoaRules, companyName, companyLogoUrl } = useAssetStore();
   const canEdit = canEditModule(getCustomRole(currentUser, state.customRoles), 'gatePasses');
   const showToast = useToast();
   const { gatePasses, assets, locations, employees, vendors } = state;
@@ -25,6 +31,8 @@ const GatePasses: React.FC = () => {
   const [newOpen, setNewOpen] = useState(false);
 
   const filtered = statusFilter === 'all' ? gatePasses : gatePasses.filter(g => g.status === statusFilter);
+  // AUDIT fix D2: see lib/pagination.ts.
+  const { pageItems: pagedGatePasses, ...pager } = usePagination(filtered, { resetKey: statusFilter });
   const selectedLive = selected ? gatePasses.find(g => g.id === selected.id) || selected : null;
 
   return (
@@ -38,7 +46,7 @@ const GatePasses: React.FC = () => {
         <TableCard>
           <THead columns={['Pass No.', 'Type', 'Purpose', 'Issued To', 'Return Due', 'Status', '']} />
           <tbody>
-            {filtered.map(g => {
+            {pagedGatePasses.map(g => {
               const overdue = g.type === GatePassType.Returnable && g.status === DocStatus.Issued && g.expectedReturnDate && (daysFromToday(g.expectedReturnDate) ?? 0) < 0;
               return (
                 <Tr key={g.id} onClick={() => setSelected(g)}>
@@ -55,11 +63,32 @@ const GatePasses: React.FC = () => {
           </tbody>
         </TableCard>
       )}
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
+      )}
 
       <Drawer isOpen={!!selectedLive} onClose={() => setSelected(null)} title={selectedLive?.gatePassNo || ''} subtitle={selectedLive ? `${selectedLive.type} · ${selectedLive.purpose}` : ''}>
         {selectedLive && (
           <>
-            <StatusBadge status={selectedLive.status} />
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <StatusBadge status={selectedLive.status} />
+              <SecondaryButton
+                icon={<Icon name="download" className="w-4 h-4" />}
+                onClick={() => printGatePass(
+                  selectedLive,
+                  companyName,
+                  companyLogoUrl,
+                  locations.find(l => l.id === selectedLive.fromLocationId)?.name || '—',
+                  employees.find(e => e.id === selectedLive.issuedById)?.name || '—',
+                  selectedLive.assetIds
+                    .map(id => assets.find(a => a.id === id))
+                    .filter((a): a is typeof assets[number] => !!a)
+                    .map(a => ({ assetTag: a.assetTag, name: a.name })),
+                )}
+              >
+                Print / Download PDF
+              </SecondaryButton>
+            </div>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
               <dt className="text-text-light">Issued To</dt><dd className="text-right font-medium">{selectedLive.issuedToName}</dd>
               <dt className="text-text-light">Destination</dt><dd className="text-right font-medium">{selectedLive.destination}</dd>
@@ -88,14 +117,15 @@ const GatePasses: React.FC = () => {
                 currentUser={currentUser}
                 employees={employees}
                 delegations={state.delegations}
-                onDecide={(decision, remarks) => {
-                  actOnGatePass(selectedLive.id, decision, remarks);
-                  showToast(`Gate pass ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                onDecide={async (decision, remarks) => {
+                  const res = await actOnGatePass(selectedLive.id, decision, remarks);
+                  if (res.ok) showToast(`Gate pass ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                  else showToast(res.error || 'Could not record the decision.', 'error');
                 }}
               />
             </section>
             {selectedLive.status === DocStatus.Approved && (
-              <PrimaryButton icon={<Icon name="truck" className="w-4 h-4" />} onClick={() => { issueGatePass(selectedLive.id); showToast('Gate pass issued; asset marked as moved out.'); }}>Issue Gate Pass</PrimaryButton>
+              <PrimaryButton icon={<Icon name="truck" className="w-4 h-4" />} onClick={() => { const res = issueGatePass(selectedLive.id); if (!res.ok) { showToast(res.error || 'Could not issue gate pass.', 'error'); return; } showToast('Gate pass issued; asset marked as moved out.'); }}>Issue Gate Pass</PrimaryButton>
             )}
             {selectedLive.status === DocStatus.Issued && selectedLive.type === GatePassType.Returnable && (
               <PrimaryButton icon={<Icon name="check" className="w-4 h-4" />} onClick={() => { returnGatePass(selectedLive.id, 'Returned in good condition.'); showToast('Gate pass closed; asset returned.'); }}>
@@ -108,12 +138,12 @@ const GatePasses: React.FC = () => {
 
       <Modal isOpen={newOpen} onClose={() => setNewOpen(false)} title="New Gate Pass" wide>
         <NewGatePassForm
-          assets={assets.filter(a => OUT_ELIGIBLE.includes(a.status))}
+          assets={assets.filter(a => OUT_ELIGIBLE.includes(a.status) && !isAssetLocked(a.id, state))}
           locations={locations}
           employees={employees}
           vendors={vendors}
           issuerId={me?.id || currentUser.id}
-          onSubmit={draft => {
+          onSubmit={async draft => {
             // AUDIT fix GOV-01 (extended to Gate Passes): a document type with zero configured
             // DOA rules would otherwise auto-approve silently regardless of value — the same gap
             // already closed for Requisitions, Purchase Orders and Disposals. Block here too.
@@ -121,9 +151,13 @@ const GatePasses: React.FC = () => {
               showToast('No DOA approval rules exist for Gate Passes yet. Ask your Superadmin to configure Governance → DOA Rules before this can be submitted.', 'error');
               return;
             }
-            createGatePass(draft);
-            showToast('Gate pass requested.');
-            setNewOpen(false);
+            try {
+              await createGatePass(draft);
+              showToast('Gate pass requested.');
+              setNewOpen(false);
+            } catch (e) {
+              showToast(e instanceof Error ? e.message : 'Could not request gate pass.', 'error');
+            }
           }}
         />
       </Modal>

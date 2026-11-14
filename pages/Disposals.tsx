@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useAssetStore } from '../store/AssetStore';
 import { ApprovalDocType, ApprovalStatus, AssetStatus, Disposal, DisposalLine, DisposalMode, DocStatus } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect } from '../components/ui/Table';
+import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
 import { StatusBadge } from '../components/ui/Badge';
 import { Drawer, Modal } from '../components/ui/Overlay';
 import { Field, Input, Select, TextArea, PrimaryButton, SecondaryButton } from '../components/ui/FormControls';
@@ -10,10 +11,21 @@ import ApprovalChain from '../components/ui/ApprovalChain';
 import Icon from '../components/icons/Icon';
 import { formatCurrency, formatDate, today } from '../lib/format';
 import { computeDepreciation } from '../lib/depreciation';
+import { defaultTaxCode, findTaxCode } from '../lib/gst';
+import { saleTaxAmount } from '../lib/disposal';
 import { useToast } from '../components/ui/Toast';
 import { canEditModule, getCustomRole } from '../lib/permissions';
+// AUDIT fix C1 ("One asset in several open documents"): hide an asset already claimed by an
+// open transfer/gate pass/disposal/replacement from this picker, instead of only finding out
+// at submit time (createDisposal's matching guard in store/AssetStore.tsx).
+import { isAssetLocked } from '../lib/assetLock';
 
 const DISPOSABLE = [AssetStatus.AwaitingDisposal, AssetStatus.InStore, AssetStatus.UnderRepair, AssetStatus.Retired];
+
+// AUDIT fix B6 ("...there is no GST on sale..."): GST on disposal only applies where there's
+// actual sale consideration changing hands -- scrapping, donating, writing off or losing an
+// asset has no buyer and no invoice to tax.
+const TAXABLE_DISPOSAL_MODES = [DisposalMode.Sale, DisposalMode.Buyback, DisposalMode.TradeIn];
 
 const Disposals: React.FC = () => {
   const { state, currentUser, me, createDisposal, actOnDisposal, completeDisposal, hasActiveDoaRules } = useAssetStore();
@@ -27,6 +39,8 @@ const Disposals: React.FC = () => {
   const [completeOpen, setCompleteOpen] = useState(false);
 
   const filtered = statusFilter === 'all' ? disposals : disposals.filter(d => d.status === statusFilter);
+  // AUDIT fix D2: see lib/pagination.ts.
+  const { pageItems: pagedDisposals, ...pager } = usePagination(filtered, { resetKey: statusFilter });
   const selectedLive = selected ? disposals.find(d => d.id === selected.id) || selected : null;
   const assetOf = (id: string) => assets.find(a => a.id === id);
 
@@ -41,7 +55,7 @@ const Disposals: React.FC = () => {
         <TableCard>
           <THead columns={['Disposal No.', 'Mode', 'Assets', 'Book Value', 'Realised', 'Gain/Loss', 'Status', '']} />
           <tbody>
-            {filtered.map(d => (
+            {pagedDisposals.map(d => (
               <Tr key={d.id} onClick={() => setSelected(d)}>
                 <Td className="font-mono text-xs">{d.disposalNo}</Td>
                 <Td>{d.mode}</Td>
@@ -56,6 +70,9 @@ const Disposals: React.FC = () => {
           </tbody>
         </TableCard>
       )}
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
+      )}
 
       <Drawer isOpen={!!selectedLive} onClose={() => setSelected(null)} title={selectedLive?.disposalNo || ''} subtitle={selectedLive?.mode}>
         {selectedLive && (
@@ -68,15 +85,45 @@ const Disposals: React.FC = () => {
                 {selectedLive.lines.map((l: DisposalLine) => (
                   <div key={l.assetId} className="border border-border rounded-lg px-3 py-2 text-sm flex justify-between">
                     <span className="font-mono text-xs">{assetOf(l.assetId)?.assetTag} · {assetOf(l.assetId)?.name}</span>
-                    <span>Book {formatCurrency(l.bookValue)} → Realised {formatCurrency(l.realisedValue)}</span>
+                    <span>
+                      Book {formatCurrency(l.bookValue)} → Realised {formatCurrency(l.realisedValue)}
+                      {!!l.taxAmount && ` + GST ${formatCurrency(l.taxAmount)}`}
+                      {selectedLive.status === DocStatus.Completed && (
+                        assetOf(l.assetId)?.disposal?.itcReversal !== undefined
+                          ? ` · GST credit to reverse ${formatCurrency(assetOf(l.assetId)!.disposal!.itcReversal!)}`
+                          : ' · GST credit availed not recorded'
+                      )}
+                    </span>
                   </div>
                 ))}
               </div>
             </section>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-              <dt className="text-text-light">Total Book Value</dt><dd className="text-right font-medium">{formatCurrency(selectedLive.totalBookValue)}</dd>
+              {/* AUDIT fix B6: once completed, these three are the actual derecognition entry as
+                  of disposalDate (recomputed on completion, not the request-time estimate) --
+                  shown only once set, since an open request hasn't derecognised anything yet. */}
+              {selectedLive.totalGrossCost != null && (
+                <><dt className="text-text-light">Gross Cost</dt><dd className="text-right font-medium">{formatCurrency(selectedLive.totalGrossCost)}</dd></>
+              )}
+              {selectedLive.totalAccumulatedDepreciation != null && (
+                <><dt className="text-text-light">Accumulated Depreciation</dt><dd className="text-right font-medium">{formatCurrency(selectedLive.totalAccumulatedDepreciation)}</dd></>
+              )}
+              <dt className="text-text-light">Total Book Value{selectedLive.status === DocStatus.Completed ? ` (as on ${formatDate(selectedLive.disposalDate!)})` : ' (estimate)'}</dt>
+              <dd className="text-right font-medium">{formatCurrency(selectedLive.totalBookValue)}</dd>
               <dt className="text-text-light">Total Realised</dt><dd className="text-right font-medium">{formatCurrency(selectedLive.totalRealisedValue)}</dd>
+              {!!selectedLive.totalTaxAmount && (
+                <>
+                  <dt className="text-text-light">GST on Sale</dt><dd className="text-right font-medium">{formatCurrency(selectedLive.totalTaxAmount)}</dd>
+                  <dt className="text-text-light">Total Invoice Value</dt><dd className="text-right font-medium">{formatCurrency(selectedLive.totalRealisedValue + selectedLive.totalTaxAmount)}</dd>
+                </>
+              )}
               <dt className="text-text-light">Gain / (Loss)</dt><dd className={`text-right font-medium ${selectedLive.gainLoss < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{formatCurrency(selectedLive.gainLoss)}</dd>
+              {selectedLive.status === DocStatus.Completed && (
+                <>
+                  <dt className="text-text-light">GST credit to reverse (s.18(6))</dt>
+                  <dd className="text-right font-medium">{formatCurrency(selectedLive.lines.reduce((t: number, l: DisposalLine) => t + (assetOf(l.assetId)?.disposal?.itcReversal ?? 0), 0))}</dd>
+                </>
+              )}
               {selectedLive.buyerName && <><dt className="text-text-light">Buyer</dt><dd className="text-right font-medium">{selectedLive.buyerName}</dd></>}
               {selectedLive.disposalDate && <><dt className="text-text-light">Disposal Date</dt><dd className="text-right font-medium">{formatDate(selectedLive.disposalDate)}</dd></>}
               {selectedLive.gatePassNo && <><dt className="text-text-light">Gate Pass</dt><dd className="text-right font-medium">{selectedLive.gatePassNo}</dd></>}
@@ -91,9 +138,10 @@ const Disposals: React.FC = () => {
                 currentUser={currentUser}
                 employees={state.employees}
                 delegations={state.delegations}
-                onDecide={(decision, remarks) => {
-                  actOnDisposal(selectedLive.id, decision, remarks);
-                  showToast(`Disposal ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                onDecide={async (decision, remarks) => {
+                  const res = await actOnDisposal(selectedLive.id, decision, remarks);
+                  if (res.ok) showToast(`Disposal ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                  else showToast(res.error || 'Could not record the decision.', 'error');
                 }}
               />
             </section>
@@ -106,9 +154,9 @@ const Disposals: React.FC = () => {
 
       <Modal isOpen={newOpen} onClose={() => setNewOpen(false)} title="New Disposal" wide>
         <NewDisposalForm
-          assets={assets.filter(a => DISPOSABLE.includes(a.status))}
+          assets={assets.filter(a => DISPOSABLE.includes(a.status) && !isAssetLocked(a.id, state))}
           requesterId={me?.id || currentUser.id}
-          onSubmit={draft => {
+          onSubmit={async draft => {
             // AUDIT fix GOV-01 — see the matching guard in pages/Requisitions.tsx. Disposal is
             // an irreversible, value-destroying transaction, so this check matters even more
             // here than on a Requisition: without it, any user who can reach this form can
@@ -117,16 +165,20 @@ const Disposals: React.FC = () => {
               showToast('No DOA approval rules exist for Disposals yet. Ask your Superadmin to configure Governance → DOA Rules before this can be submitted.', 'error');
               return;
             }
-            createDisposal(draft);
-            showToast('Disposal request submitted.');
-            setNewOpen(false);
+            try {
+              await createDisposal(draft);
+              showToast('Disposal request submitted.');
+              setNewOpen(false);
+            } catch (e) {
+              showToast(e instanceof Error ? e.message : 'Could not submit disposal request.', 'error');
+            }
           }}
         />
       </Modal>
 
       {selectedLive && (
         <Modal isOpen={completeOpen} onClose={() => setCompleteOpen(false)} title="Complete Disposal">
-          <CompleteDisposalForm onSubmit={(date, invoiceNo) => { completeDisposal(selectedLive.id, date, invoiceNo); showToast('Disposal completed.'); setCompleteOpen(false); }} />
+          <CompleteDisposalForm onSubmit={(date, invoiceNo) => { const res = completeDisposal(selectedLive.id, date, invoiceNo); if (!res.ok) { showToast(res.error || 'Could not complete disposal.', 'error'); return; } showToast('Disposal completed.'); setCompleteOpen(false); }} />
         </Modal>
       )}
     </div>
@@ -145,14 +197,23 @@ const NewDisposalForm: React.FC<{
   const [buyerContact, setBuyerContact] = useState('');
   const [lineState, setLineState] = useState<Record<string, number>>({});
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // AUDIT fix B6: GST on the sale consideration, picked from the same Tax Code Master GRNs use
+  // (B2) rather than the "no GST on sale" gap the report flagged. Only meaningful for a mode with
+  // actual sale consideration -- see TAXABLE_DISPOSAL_MODES.
+  const taxable = TAXABLE_DISPOSAL_MODES.includes(mode);
+  const [taxCodeId, setTaxCodeId] = useState<string>(defaultTaxCode(state.taxCodes)?.id || '');
+  const taxCode = taxable ? findTaxCode(state.taxCodes, taxCodeId) : undefined;
 
   const toggle = (id: string) => setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
   const bookValueOf = (id: string) => {
     const asset = state.assets.find(a => a.id === id);
     return asset ? computeDepreciation(asset, undefined, state.depreciationRateRules).netBookValue : 0;
   };
+  const realisedOf = (id: string) => lineState[id] || 0;
+  const taxOf = (id: string) => saleTaxAmount(realisedOf(id), taxCode);
   const totalBookValue = selectedIds.reduce((t, id) => t + bookValueOf(id), 0);
-  const totalRealisedValue = selectedIds.reduce((t, id) => t + (lineState[id] || 0), 0);
+  const totalRealisedValue = selectedIds.reduce((t, id) => t + realisedOf(id), 0);
+  const totalTaxAmount = selectedIds.reduce((t, id) => t + taxOf(id), 0);
 
   return (
     <div className="space-y-4">
@@ -163,6 +224,14 @@ const NewDisposalForm: React.FC<{
             <Field label="Buyer Name"><Input value={buyerName} onChange={e => setBuyerName(e.target.value)} /></Field>
             <Field label="Buyer Contact"><Input value={buyerContact} onChange={e => setBuyerContact(e.target.value)} /></Field>
           </>
+        )}
+        {taxable && (
+          <Field label="GST on Sale">
+            <Select value={taxCodeId} onChange={e => setTaxCodeId(e.target.value)}>
+              <option value="">No GST (0%)</option>
+              {state.taxCodes.filter(t => t.active).map(t => <option key={t.id} value={t.id}>{t.code} ({t.ratePercent}%)</option>)}
+            </Select>
+          </Field>
         )}
       </div>
       <Field label="Reason" required><TextArea rows={2} value={reason} onChange={e => setReason(e.target.value)} /></Field>
@@ -186,13 +255,23 @@ const NewDisposalForm: React.FC<{
         </div>
       </Field>
       <div className="flex justify-between items-center pt-2 border-t border-border">
-        <p className="text-sm font-semibold">Book {formatCurrency(totalBookValue)} → Realised {formatCurrency(totalRealisedValue)}</p>
+        <div className="text-sm font-semibold">
+          <p>Book {formatCurrency(totalBookValue)} → Realised {formatCurrency(totalRealisedValue)}{!!totalTaxAmount && ` + GST ${formatCurrency(totalTaxAmount)}`}</p>
+          <p className="text-xs font-normal text-text-light">
+            Book value shown here is today's estimate — it's recomputed as of the actual disposal date when this is completed.
+          </p>
+        </div>
         <PrimaryButton
           disabled={selectedIds.length === 0 || !reason}
           onClick={() => onSubmit({
             mode, reason, requestedById: requesterId, requestedOn: today(), buyerName: buyerName || undefined, buyerContact: buyerContact || undefined,
-            lines: selectedIds.map(id => ({ assetId: id, bookValue: bookValueOf(id), realisedValue: lineState[id] || 0 })),
-            totalBookValue, totalRealisedValue, gainLoss: totalRealisedValue - totalBookValue,
+            taxCodeId: taxCode ? taxCode.id : undefined,
+            lines: selectedIds.map(id => ({
+              assetId: id, bookValue: bookValueOf(id), realisedValue: realisedOf(id),
+              taxAmount: taxOf(id) || undefined,
+            })),
+            totalBookValue, totalRealisedValue, totalTaxAmount: totalTaxAmount || undefined,
+            gainLoss: totalRealisedValue - totalBookValue,
           })}
         >
           Submit Disposal
@@ -214,4 +293,4 @@ const CompleteDisposalForm: React.FC<{ onSubmit: (date: string, invoiceNo?: stri
   );
 };
 
-export default Disposals; 
+export default Disposals;

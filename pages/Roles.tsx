@@ -37,12 +37,20 @@ const MODULE_GROUPS: { title: string; modules: { key: PermissionModule; label: s
       { key: 'serviceTickets', label: 'Repairs & Service' },
       { key: 'replacements', label: 'Replacements' },
       { key: 'disposals', label: 'Disposal & Sale' },
+      // AUDIT fix C9 ("insurance details and claims").
+      { key: 'insuranceClaims', label: 'Insurance Claims' },
+      // AUDIT fix C9 ("impairment and revaluation").
+      { key: 'assetRevaluations', label: 'Impairment & Revaluation' },
+      // AUDIT fix C9 ("consumables and low-value items").
+      { key: 'consumables', label: 'Consumables & Low-Value Items' },
     ]
   },
   {
     title: 'Governance', modules: [
       { key: 'audits', label: 'Physical Audit' },
       { key: 'doa', label: 'Delegation of Authority' },
+      // AUDIT fix C9 ("capex budget check at requisition").
+      { key: 'budgets', label: 'Capex Budgets' },
     ]
   },
   {

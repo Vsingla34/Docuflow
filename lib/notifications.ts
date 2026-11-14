@@ -1,7 +1,11 @@
-import { ApprovalDocType, ApprovalStep, AssetState, DocStatus, GatePassType, User } from '../types';
+import { ApprovalDocType, ApprovalStep, AssetState, AssetStatus, DocStatus, GatePassType, User } from '../types';
 import { canAct, currentStep } from './doa';
-import { daysFromToday } from './format';
+import { daysFromToday, formatDate } from './format';
 import { breachedOpenTickets, slaDueDate } from './sla';
+// AUDIT fix C9 ("preventive maintenance without AMC"): same in-app alert treatment as the
+// warranty/insurance/AMC-renewal/gate-pass-overdue categories below -- see that lib's own header
+// for why this is NOT also wired into the server-side get_due_alerts digest RPC (AUDIT fix C8).
+import { pmStatus } from './preventiveMaintenance';
 import { PageKey } from '../components/layout/nav';
 
 export interface PendingApprovalItem {
@@ -75,9 +79,66 @@ export interface AlertItem {
   page: PageKey;
 }
 
-/** AMC renewals due soon and overdue returnable gate passes — the two "watch this" categories shown in the bell. */
+/** Asset statuses where the asset is gone/written off — warranty and insurance tracking no
+ *  longer matters once it's in one of these, so they're excluded from the expiry alerts below. */
+const RETIRED_ASSET_STATUSES = new Set<AssetStatus>([AssetStatus.Sold, AssetStatus.Scrapped, AssetStatus.WrittenOff, AssetStatus.Lost]);
+
+/** AMC contracts have their own admin-configurable `renewalReminderDays` per contract. Assets
+ *  don't have a per-record reminder window for warranty/insurance, so a single global one is used
+ *  for both — 30 days gives enough runway to actually renew a policy or raise a warranty claim
+ *  before it lapses, without flooding the bell with things that are still months away. */
+const EXPIRY_REMINDER_DAYS = 30;
+
+/** AMC renewals, warranty/insurance expiry, and overdue returnable gate passes — the "watch this" categories shown in the bell. */
 export const listAlerts = (state: AssetState): AlertItem[] => {
   const alerts: AlertItem[] = [];
+
+  state.assets.forEach(a => {
+    if (RETIRED_ASSET_STATUSES.has(a.status)) return;
+
+    if (a.warrantyExpiry) {
+      const days = daysFromToday(a.warrantyExpiry);
+      if (days !== null && days <= EXPIRY_REMINDER_DAYS) {
+        alerts.push({
+          id: `warranty-${a.id}`,
+          title: days < 0 ? `${a.assetTag} warranty has expired` : `${a.assetTag} warranty expires in ${days} day${days === 1 ? '' : 's'}`,
+          detail: `${a.name} — warranty cover ${days < 0 ? 'lapsed' : 'ends'} ${formatDate(a.warrantyExpiry)}.`,
+          severity: days < 0 ? 'critical' : 'warning',
+          page: 'assets',
+        });
+      }
+    }
+
+    if (a.insuranceExpiry) {
+      const days = daysFromToday(a.insuranceExpiry);
+      if (days !== null && days <= EXPIRY_REMINDER_DAYS) {
+        alerts.push({
+          id: `insurance-${a.id}`,
+          title: days < 0 ? `${a.assetTag} insurance has expired` : `${a.assetTag} insurance expires in ${days} day${days === 1 ? '' : 's'}`,
+          detail: `${a.name} — ${a.insurancePolicyNo ? `policy ${a.insurancePolicyNo}` : 'insurance'} ${days < 0 ? 'lapsed' : 'ends'} ${formatDate(a.insuranceExpiry)}.`,
+          severity: days < 0 ? 'critical' : 'warning',
+          page: 'assets',
+        });
+      }
+    }
+
+    // AUDIT fix C9 ("preventive maintenance without AMC"): an asset on its own PM schedule
+    // (never one still covered by AMC -- pmStatus/isUnderAmc already keep those out of
+    // pmIntervalDays/pmNextDueOn in the first place) that's due within PM_DUE_SOON_DAYS or
+    // overdue. a.pmNextDueOn is asserted non-null below only once pmStatus has already confirmed
+    // the asset has one (pmStatus returns 'Not Scheduled' otherwise, which is filtered out here).
+    const pm = pmStatus(a);
+    if (pm === 'Due Soon' || pm === 'Overdue') {
+      const days = daysFromToday(a.pmNextDueOn)!;
+      alerts.push({
+        id: `pm-${a.id}`,
+        title: pm === 'Overdue' ? `${a.assetTag} preventive maintenance is overdue` : `${a.assetTag} preventive maintenance due in ${days} day${days === 1 ? '' : 's'}`,
+        detail: `${a.name} — scheduled every ${a.pmIntervalDays} day(s); ${pm === 'Overdue' ? `was due ${formatDate(a.pmNextDueOn)}` : `due ${formatDate(a.pmNextDueOn)}`}.`,
+        severity: pm === 'Overdue' ? 'critical' : 'warning',
+        page: 'assets',
+      });
+    }
+  });
 
   state.amcContracts.forEach(c => {
     if (c.status !== DocStatus.Active) return;

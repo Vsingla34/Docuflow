@@ -11,6 +11,7 @@ import { PageKey } from './nav';
 import Icon from '../icons/Icon';
 import { UserRole } from '../../types';
 import GlobalSearch from './GlobalSearch';
+import SyncIssuesPanel from '../ui/SyncIssuesPanel';
 
 /**
  * Self-service two-factor entry point for any role — Superadmin/Admin have this forced on them
@@ -120,6 +121,11 @@ const Header: React.FC<{ title: string; onNavigate: (page: PageKey) => void }> =
         <GlobalSearch />
       </div>
       <div className="flex items-center gap-3 lg:gap-4">
+        {/* AUDIT fix D7 (Code Review and Change Report, Phase 3): "... a failed-write queue
+         * view, and retry visibility." Placed beside the notification bell -- same affordance
+         * (icon button + badge + dropdown) the user already knows from that bell, just for
+         * "things the app couldn't save" instead of "things waiting on you". */}
+        <SyncIssuesPanel />
         <div className="relative">
           <button onClick={() => setNotifOpen(!notifOpen)} className="relative text-gray-500 hover:text-primary p-1.5">
             <Icon name="bell" className="w-5 h-5" />

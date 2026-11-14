@@ -92,11 +92,13 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  // Saved-password lookup — the password an account was created or reset with is persisted
-  // to user_credentials (see supabase/13_persist_created_user_passwords.sql) specifically so
-  // it isn't lost forever once the Create User modal closes. Toggled open per-row, same pattern
-  // as MasterUploads' Upload History credential viewer.
-  const [credentialsByUser, setCredentialsByUser] = useState<Record<string, { email: string; tempPassword: string; setBy: string; createdAt: string }[] | 'loading'>>({});
+  // Phase 1.5: passwords are no longer stored anywhere readable. The row-level history below
+  // only records WHEN a first-login password was set and by what action (user_credentials.
+  // temp_password is blanked by supabase/43_phase1_hardening.sql). The password itself is shown
+  // exactly once, in the card driven by `issuedCredential`, and lives only in this component's
+  // memory until dismissed.
+  const [credentialsByUser, setCredentialsByUser] = useState<Record<string, { email: string; setBy: string; createdAt: string }[] | 'loading'>>({});
+  const [issuedCredential, setIssuedCredential] = useState<{ kind: 'created' | 'reset'; name: string; email: string; password: string } | null>(null);
 
   // Reset Password modal state — lets a Superadmin set (and immediately see) a brand new
   // password for any user, which is the only way back in if the original was never saved
@@ -248,6 +250,7 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
     setSubmitting(false);
 
     showToast(`User ${form.fullName.trim()} created securely.`);
+    setIssuedCredential({ kind: 'created', name: form.fullName.trim(), email: form.email.trim(), password: form.password });
     setForm(EMPTY_FORM);
     setShowPassword(false);
     setIsCreating(false);
@@ -413,7 +416,7 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
     setCredentialsByUser(prev => ({ ...prev, [userId]: 'loading' }));
     const { data, error: err } = await supabase
       .from('user_credentials')
-      .select('email, temp_password, set_by, created_at')
+      .select('email, set_by, created_at')
       .eq('user_id', userId)
       .order('created_at', { ascending: false });
     if (err) {
@@ -427,7 +430,7 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
     }
     setCredentialsByUser(prev => ({
       ...prev,
-      [userId]: (data || []).map(d => ({ email: d.email, tempPassword: d.temp_password, setBy: d.set_by, createdAt: d.created_at })),
+      [userId]: (data || []).map(d => ({ email: d.email, setBy: d.set_by, createdAt: d.created_at })),
     }));
   }, [credentialsByUser, showToast]);
 
@@ -456,8 +459,8 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
     }
 
     showToast(`Password reset for ${resettingUser.full_name}. They'll be asked to set their own on next login.`, 'success');
-    // Refresh the saved-password panel if it's currently open for this user, so the new
-    // password shows up immediately instead of needing a second click to see it.
+    setIssuedCredential({ kind: 'reset', name: resettingUser.full_name, email: resettingUser.email, password: resetPassword });
+    // Refresh the history panel if it's currently open for this user so the new entry shows up.
     if (credentialsByUser[resettingUser.id] !== undefined) {
       setCredentialsByUser(prev => {
         const next = { ...prev };
@@ -495,6 +498,35 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
           Create User
         </button>
       </div>
+
+      {issuedCredential && (
+        <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl space-y-3">
+          <div>
+            <p className="text-sm font-semibold text-amber-900">
+              {issuedCredential.kind === 'created' ? 'Account created' : 'Password reset'} for {issuedCredential.name}. Share this password now. It will not be shown again.
+            </p>
+            <p className="text-xs text-amber-800 mt-1">
+              Send it over a secure one-to-one channel. {issuedCredential.name.split(' ')[0]} must set their own password at first login.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <span className="text-amber-900">{issuedCredential.email}</span>
+            <code className="px-2 py-1 bg-white border border-amber-300 rounded font-mono text-amber-900">{issuedCredential.password}</code>
+            <button
+              onClick={() => { navigator.clipboard?.writeText(issuedCredential.password).then(() => showToast('Password copied.'), () => showToast('Could not copy. Select and copy it manually.', 'error')); }}
+              className="text-xs font-medium px-3 py-1.5 rounded-lg border border-amber-400 text-amber-900 hover:bg-amber-100"
+            >
+              Copy password
+            </button>
+            <button
+              onClick={() => setIssuedCredential(null)}
+              className="text-xs font-medium px-3 py-1.5 rounded-lg bg-amber-600 text-white hover:bg-amber-700"
+            >
+              I've shared it, dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="bg-card rounded-2xl shadow-sm border border-border overflow-hidden flex flex-col">
         {/* Toolbar */}
@@ -635,7 +667,7 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
                             <button
                               onClick={() => toggleUserCredentials(u.id)}
                               className="p-1.5 text-slate-500 hover:text-primary hover:bg-slate-100 rounded-lg transition-colors"
-                              title="View saved passwords for this account"
+                              title="Password history (when a first-login password was set)"
                             >
                               <Icon name="key" className="w-4 h-4" />
                             </button>
@@ -678,18 +710,17 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
                         <tr>
                           <td colSpan={6} className="px-6 pb-4">
                             {credentialsByUser[u.id] === 'loading' ? (
-                              <p className="text-xs text-text-light">Loading passwords…</p>
+                              <p className="text-xs text-text-light">Loading history…</p>
                             ) : (credentialsByUser[u.id] as any[]).length === 0 ? (
-                              <p className="text-xs text-text-light">No password is saved for this account (it was created before this feature existed — use "Reset Password" to set and save a new one).</p>
+                              <p className="text-xs text-text-light">No password history for this account. Passwords are never stored; use "Reset Password" to issue a new one.</p>
                             ) : (
-                              <div className="bg-red-50 border border-red-200 rounded-lg p-3">
-                                <p className="text-[11px] text-red-700 font-semibold mb-2">
-                                  These were each FIRST-login password — if {u.full_name.split(' ')[0]} has already signed in and set their own password, the most recent one below no longer works for them.
+                              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                                <p className="text-[11px] text-slate-600 font-semibold mb-2">
+                                  Passwords are not stored. If {u.full_name.split(' ')[0]} has lost theirs, use "Reset Password" to issue a new one.
                                 </p>
                                 <table className="w-full text-xs">
                                   <thead>
-                                    <tr className="text-red-600 text-left">
-                                      <th className="pr-4 pb-1 font-semibold">Password</th>
+                                    <tr className="text-slate-600 text-left">
                                       <th className="pr-4 pb-1 font-semibold">Set</th>
                                       <th className="pb-1 font-semibold">Date</th>
                                     </tr>
@@ -697,9 +728,8 @@ const UserManagement: React.FC<{ onNavigate: (page: PageKey) => void }> = () => 
                                   <tbody>
                                     {(credentialsByUser[u.id] as any[]).map((c, i) => (
                                       <tr key={i}>
-                                        <td className="pr-4 py-0.5 font-mono text-red-800">{c.tempPassword}</td>
-                                        <td className="pr-4 py-0.5 text-red-700">{c.setBy === 'reset' ? 'On reset' : 'At creation'}</td>
-                                        <td className="py-0.5 text-red-700">{new Date(c.createdAt).toLocaleString()}</td>
+                                        <td className="pr-4 py-0.5 text-slate-700">{c.setBy === 'reset' ? 'On reset' : 'At creation'}</td>
+                                        <td className="py-0.5 text-slate-700">{new Date(c.createdAt).toLocaleString()}</td>
                                       </tr>
                                     ))}
                                   </tbody>

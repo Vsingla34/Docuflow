@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AssetStoreProvider, useAssetStore } from './store/AssetStore';
 import { ToastProvider } from './components/ui/Toast';
@@ -10,31 +10,55 @@ import MfaSetup from './components/ui/MfaSetup';
 import { getVerifiedTotpFactor, sessionNeedsMfaChallenge, verifyLoginChallenge, MFA_REQUIRED_ROLES } from './lib/mfa';
 import { canViewModule, getCustomRole } from './lib/permissions';
 
-import Dashboard from './pages/Dashboard';
-import AssetRegister from './pages/AssetRegister';
-import Categories from './pages/Categories';
-import Requisitions from './pages/Requisitions';
-import PurchaseOrders from './pages/PurchaseOrders';
-import Grns from './pages/Grns';
-import Transfers from './pages/Transfers';
-import GatePasses from './pages/GatePasses';
-import Amc from './pages/Amc';
-import ServiceTickets from './pages/ServiceTickets';
-import Replacements from './pages/Replacements';
-import Disposals from './pages/Disposals';
-import Audits from './pages/Audits';
-import Doa from './pages/Doa';
-import Masters from './pages/Masters';
-import Employees from './pages/Employees';
-import ActivityLog from './pages/ActivityLog';
-import AssetLookup from './pages/AssetLookup';
-import CompanyManagement from './pages/CompanyManagement';
-import UserManagement from './pages/UserManagement';
-import MasterUploads from './pages/MasterUploads';
-import Projects from './pages/Projects';
-import Roles from './pages/Roles';
-import Reports from './pages/Reports';
-import Settings from './pages/Settings';
+// AUDIT fix D5 (Code Review and Change Report, Phase 3): "Bundle size (Low). Main chunk 1.46 MB
+// (418 KB gzip) plus exceljs 940 KB. Fix: route-level lazy loading and on-demand import of
+// exceljs, qrcode and jsqr." The exceljs half of this was already done before this fix (see
+// lib/xlsxExport.ts's callers in pages/Reports.tsx and pages/Settings.tsx, both of which already
+// `await import(...)` it on demand) -- what was still missing was route-level code splitting
+// for the 24 pages below, plus on-demand loading for qrcode/jsqr (see lib/qr.ts and
+// components/ui/QrScannerModal.tsx). Every page previously was a static top-level import, so ALL
+// 24 pages' code shipped in the one main chunk whether or not the signed-in user's role could
+// even reach most of them. React.lazy() below turns each into its own chunk, fetched only the
+// first time its route is actually visited; <Suspense> around <Outlet/> in Layout (the one place
+// common to every page route) covers all of them with a single fallback.
+//
+// Login and CompanySelection are deliberately kept as ordinary static imports, NOT lazied: they
+// sit on the critical boot path (rendered before any route exists, before AssetStoreProvider even
+// mounts) and are small relative to a 24-page app, so lazy-loading them would only add a network
+// round trip to the first thing every user sees, for no bundle-size benefit worth the trade.
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const AssetRegister = lazy(() => import('./pages/AssetRegister'));
+const Categories = lazy(() => import('./pages/Categories'));
+const Requisitions = lazy(() => import('./pages/Requisitions'));
+const PurchaseOrders = lazy(() => import('./pages/PurchaseOrders'));
+const Grns = lazy(() => import('./pages/Grns'));
+const Transfers = lazy(() => import('./pages/Transfers'));
+const GatePasses = lazy(() => import('./pages/GatePasses'));
+const Amc = lazy(() => import('./pages/Amc'));
+const ServiceTickets = lazy(() => import('./pages/ServiceTickets'));
+const Replacements = lazy(() => import('./pages/Replacements'));
+const Disposals = lazy(() => import('./pages/Disposals'));
+// AUDIT fix C9 ("insurance details and claims").
+const InsuranceClaims = lazy(() => import('./pages/InsuranceClaims'));
+// AUDIT fix C9 ("impairment and revaluation").
+const AssetRevaluations = lazy(() => import('./pages/AssetRevaluations'));
+// AUDIT fix C9 ("consumables and low-value items").
+const Consumables = lazy(() => import('./pages/Consumables'));
+const Audits = lazy(() => import('./pages/Audits'));
+const Doa = lazy(() => import('./pages/Doa'));
+// AUDIT fix C9 ("capex budget check at requisition").
+const Budgets = lazy(() => import('./pages/Budgets'));
+const Masters = lazy(() => import('./pages/Masters'));
+const Employees = lazy(() => import('./pages/Employees'));
+const ActivityLog = lazy(() => import('./pages/ActivityLog'));
+const AssetLookup = lazy(() => import('./pages/AssetLookup'));
+const CompanyManagement = lazy(() => import('./pages/CompanyManagement'));
+const UserManagement = lazy(() => import('./pages/UserManagement'));
+const MasterUploads = lazy(() => import('./pages/MasterUploads'));
+const Projects = lazy(() => import('./pages/Projects'));
+const Roles = lazy(() => import('./pages/Roles'));
+const Reports = lazy(() => import('./pages/Reports'));
+const Settings = lazy(() => import('./pages/Settings'));
 import Login from './pages/Login';
 import CompanySelection from './pages/CompanySelection';
 import { supabase } from './lib/supabase';
@@ -53,8 +77,12 @@ const PAGES: Record<PageKey, React.ComponentType<{ onNavigate: (page: PageKey) =
   serviceTickets: ServiceTickets,
   replacements: Replacements,
   disposals: Disposals,
+  insuranceClaims: InsuranceClaims,
+  assetRevaluations: AssetRevaluations,
+  consumables: Consumables,
   audits: Audits,
   doa: Doa,
+  budgets: Budgets,
   masters: Masters,
   employees: Employees,
   activity: ActivityLog,
@@ -67,6 +95,16 @@ const PAGES: Record<PageKey, React.ComponentType<{ onNavigate: (page: PageKey) =
   reports: Reports,
   settings: Settings,
 };
+
+/** Fallback shown inside the page content area while a route-level chunk is being fetched. Kept
+ * visually quiet (no layout shift, no spinner graphic) since most chunks load in well under a
+ * second on a warm connection -- see store/slices/README.md-style "AUDIT fix" comments elsewhere
+ * in this engagement for the convention of disclosing exactly what each fix changed and why. */
+const PageLoadingFallback: React.FC = () => (
+  <div className="flex items-center justify-center h-full min-h-[40vh] text-text-light text-sm">
+    Loading...
+  </div>
+);
 
 /**
  * Blocking screen for an account whose password must be changed before it can be used — e.g. it
@@ -185,7 +223,9 @@ const Layout: React.FC<{ currentUser: User; syncError: string | null; onNavigate
           </div>
         )}
         <main className="flex-1 overflow-x-hidden overflow-y-auto p-5 lg:p-8">
-          <Outlet />
+          <Suspense fallback={<PageLoadingFallback />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
     </div>

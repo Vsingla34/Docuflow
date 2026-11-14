@@ -3,7 +3,9 @@ import { useAssetStore } from '../store/AssetStore';
 import {
   ApprovalDocType, ApprovalStatus, AssetStatus, DocStatus, PartReplacement, ReplacementReason, ServiceTicket, TicketPriority, TicketType, UserRole,
 } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect } from '../components/ui/Table';
+import { canDecideCapitalUpgrade, RepairCostClassification } from '../lib/repairCapitalization';
+import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
 import { Pill, StatusBadge } from '../components/ui/Badge';
 import { Drawer, Modal } from '../components/ui/Overlay';
 import { Field, Input, Select, TextArea, Checkbox, PrimaryButton, SecondaryButton } from '../components/ui/FormControls';
@@ -19,7 +21,7 @@ import { PageKey } from '../components/layout/nav';
 const LIVE_FOR_TICKET = [AssetStatus.InUse, AssetStatus.InStore, AssetStatus.IssuedOut, AssetStatus.UnderRepair];
 
 const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNavigate }) => {
-  const { state, currentUser, me, createServiceTicket, actOnServiceTicket, startServiceTicket, closeServiceTicket, createReplacement, hasActiveDoaRules } = useAssetStore();
+  const { state, currentUser, me, createServiceTicket, actOnServiceTicket, startServiceTicket, closeServiceTicket, decideCapitalUpgrade, createReplacement, hasActiveDoaRules } = useAssetStore();
   const canEdit = canEditModule(getCustomRole(currentUser, state.customRoles), 'serviceTickets');
   const showToast = useToast();
   const { serviceTickets, assets, vendors, employees, amcContracts } = state;
@@ -28,9 +30,12 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
   const [selected, setSelected] = useState<ServiceTicket | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
+  const [capitalReason, setCapitalReason] = useState('');
 
   const visible = currentUser.role === UserRole.EMPLOYEE && me ? serviceTickets.filter(t => t.reportedById === me.id) : serviceTickets;
   const filtered = statusFilter === 'all' ? visible : visible.filter(t => t.status === statusFilter);
+  // AUDIT fix D2: see lib/pagination.ts.
+  const { pageItems: pagedTickets, ...pager } = usePagination(filtered, { resetKey: statusFilter });
   const selectedLive = selected ? serviceTickets.find(t => t.id === selected.id) || selected : null;
   const assetOf = (id: string) => assets.find(a => a.id === id);
 
@@ -45,7 +50,7 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
         <TableCard>
           <THead columns={['Ticket No.', 'Asset', 'Priority', 'Fault', 'Est. Cost', 'AMC', 'SLA', 'Status', '']} />
           <tbody>
-            {filtered.map(t => {
+            {pagedTickets.map(t => {
               const sla = slaState(t);
               return (
                 <Tr key={t.id} onClick={() => setSelected(t)}>
@@ -63,6 +68,9 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
             })}
           </tbody>
         </TableCard>
+      )}
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
       )}
 
       <Drawer isOpen={!!selectedLive} onClose={() => setSelected(null)} title={selectedLive?.ticketNo || ''} subtitle={selectedLive ? assetOf(selectedLive.assetId)?.name : ''}>
@@ -91,6 +99,54 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
                 <p className="text-sm text-emerald-700">{selectedLive.resolution}</p>
               </section>
             )}
+            {/* AUDIT fix B12: a Capital-classified ticket's cost doesn't reach the asset's cost
+                basis until a separate Admin/Management/Superadmin decision approves it -- same
+                pending/decide pattern as the register corrections above. */}
+            {selectedLive.costClassification === 'Capital' && selectedLive.capitalizationStatus === 'Pending' && (
+              <section className="rounded-lg bg-amber-50 border border-amber-200 p-3 space-y-2">
+                <p className="text-sm font-semibold text-amber-800">Capital upgrade pending approval</p>
+                <p className="text-sm text-amber-700">
+                  {formatCurrency(selectedLive.actualCost ?? 0)} from this ticket was classified as a capital upgrade at close. It will be added to the asset's cost only once approved here.
+                </p>
+                {canDecideCapitalUpgrade(currentUser.role) ? (
+                  <>
+                    <Field label="Reason"><TextArea rows={2} value={capitalReason} onChange={e => setCapitalReason(e.target.value)} /></Field>
+                    <div className="flex gap-2">
+                      <PrimaryButton
+                        disabled={!capitalReason.trim()}
+                        onClick={() => {
+                          const res = decideCapitalUpgrade(selectedLive.id, 'Approved', capitalReason);
+                          if (res.ok) { showToast('Capital upgrade approved -- asset cost updated.'); setCapitalReason(''); }
+                          else showToast(res.error || 'Could not approve.', 'error');
+                        }}
+                      >
+                        Approve -- Add to Cost
+                      </PrimaryButton>
+                      <SecondaryButton
+                        disabled={!capitalReason.trim()}
+                        onClick={() => {
+                          const res = decideCapitalUpgrade(selectedLive.id, 'Rejected', capitalReason);
+                          if (res.ok) { showToast('Capital upgrade rejected -- stays a revenue expense.'); setCapitalReason(''); }
+                          else showToast(res.error || 'Could not reject.', 'error');
+                        }}
+                      >
+                        Reject
+                      </SecondaryButton>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-xs text-amber-700">Only Admin, Management or Superadmin can approve or reject this.</p>
+                )}
+              </section>
+            )}
+            {selectedLive.costClassification && selectedLive.capitalizationStatus && selectedLive.capitalizationStatus !== 'Pending' && (
+              <section className="rounded-lg bg-slate-50 border border-border p-3">
+                <p className="text-sm font-medium">
+                  Capital upgrade {selectedLive.capitalizationStatus.toLowerCase()} by {selectedLive.capitalizationDecidedBy} on {selectedLive.capitalizationDecidedOn ? formatDate(selectedLive.capitalizationDecidedOn) : ''}
+                </p>
+                {selectedLive.capitalizationReason && <p className="text-xs text-text-light mt-1">{selectedLive.capitalizationReason}</p>}
+              </section>
+            )}
             {selectedLive.partsReplaced.length > 0 && (
               <section>
                 <h3 className="text-sm font-semibold mb-2">Parts Replaced</h3>
@@ -114,9 +170,10 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
                 currentUser={currentUser}
                 employees={employees}
                 delegations={state.delegations}
-                onDecide={(decision, remarks) => {
-                  actOnServiceTicket(selectedLive.id, decision, remarks);
-                  showToast(`Ticket ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                onDecide={async (decision, remarks) => {
+                  const res = await actOnServiceTicket(selectedLive.id, decision, remarks);
+                  if (res.ok) showToast(`Ticket ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                  else showToast(res.error || 'Could not record the decision.', 'error');
                 }}
               />
             </section>
@@ -130,14 +187,18 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
               {selectedLive.status === DocStatus.Completed && selectedLive.recommendReplacement && !selectedLive.replacementNo && (
                 <SecondaryButton
                   icon={<Icon name="swap" className="w-4 h-4" />}
-                  onClick={() => {
-                    createReplacement({
-                      oldAssetId: selectedLive.assetId, newAssetSource: 'From Store', reason: ReplacementReason.BeyondRepair,
-                      requestedById: selectedLive.reportedById, requestedOn: today(), oldAssetDisposition: 'Scrap',
-                      estimatedCost: 0, ticketNo: selectedLive.ticketNo,
-                    });
-                    showToast('Replacement request raised.');
-                    onNavigate('replacements');
+                  onClick={async () => {
+                    try {
+                      await createReplacement({
+                        oldAssetId: selectedLive.assetId, newAssetSource: 'From Store', reason: ReplacementReason.BeyondRepair,
+                        requestedById: selectedLive.reportedById, requestedOn: today(), oldAssetDisposition: 'Scrap',
+                        estimatedCost: 0, ticketNo: selectedLive.ticketNo,
+                      });
+                      showToast('Replacement request raised.');
+                      onNavigate('replacements');
+                    } catch (e) {
+                      showToast(e instanceof Error ? e.message : 'Could not raise replacement request.', 'error');
+                    }
                   }}
                 >
                   Raise Replacement Request
@@ -154,7 +215,7 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
           amcContracts={amcContracts}
           vendors={vendors}
           reporterId={me?.id || currentUser.id}
-          onSubmit={draft => {
+          onSubmit={async draft => {
             // AUDIT fix GOV-01 (extended to Service Tickets): see Requisitions/PurchaseOrders for
             // the original fix — a document type with zero configured DOA rules would otherwise
             // auto-approve silently regardless of value.
@@ -162,9 +223,13 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
               showToast('No DOA approval rules exist for Service Tickets yet. Ask your Superadmin to configure Governance → DOA Rules before this can be submitted.', 'error');
               return;
             }
-            createServiceTicket(draft);
-            showToast('Service ticket raised.');
-            setNewOpen(false);
+            try {
+              await createServiceTicket(draft);
+              showToast('Service ticket raised.');
+              setNewOpen(false);
+            } catch (e) {
+              showToast(e instanceof Error ? e.message : 'Could not raise service ticket.', 'error');
+            }
           }}
         />
       </Modal>
@@ -173,9 +238,10 @@ const ServiceTickets: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onN
         <Modal isOpen={closeOpen} onClose={() => setCloseOpen(false)} title="Close Service Ticket" wide>
           <CloseTicketForm
             estimatedCost={selectedLive.estimatedCost}
-            onSubmit={(resolution, actualCost, parts, recommendReplacement) => {
-              closeServiceTicket(selectedLive.id, resolution, actualCost, parts, recommendReplacement);
-              showToast('Ticket closed.');
+            onSubmit={(resolution, actualCost, parts, recommendReplacement, costClassification) => {
+              const res = closeServiceTicket(selectedLive.id, resolution, actualCost, parts, recommendReplacement, costClassification);
+              if (!res.ok) { showToast(res.error || 'Could not close ticket.', 'error'); return; }
+              showToast(costClassification === 'Capital' ? 'Ticket closed -- capital upgrade queued for approval.' : 'Ticket closed.');
               setCloseOpen(false);
             }}
           />
@@ -227,10 +293,11 @@ const NewTicketForm: React.FC<{
   );
 };
 
-const CloseTicketForm: React.FC<{ estimatedCost: number; onSubmit: (resolution: string, actualCost: number, parts: PartReplacement[], recommendReplacement: boolean) => void }> = ({ estimatedCost, onSubmit }) => {
+const CloseTicketForm: React.FC<{ estimatedCost: number; onSubmit: (resolution: string, actualCost: number, parts: PartReplacement[], recommendReplacement: boolean, costClassification: RepairCostClassification) => void }> = ({ estimatedCost, onSubmit }) => {
   const [resolution, setResolution] = useState('');
   const [actualCost, setActualCost] = useState(estimatedCost);
   const [recommendReplacement, setRecommendReplacement] = useState(false);
+  const [costClassification, setCostClassification] = useState<RepairCostClassification>('Revenue');
   const [parts, setParts] = useState<PartReplacement[]>([]);
 
   const addPart = () => setParts(prev => [...prev, { id: uid('pr'), componentName: '', cost: 0, warrantyMonths: 0 }]);
@@ -240,7 +307,17 @@ const CloseTicketForm: React.FC<{ estimatedCost: number; onSubmit: (resolution: 
   return (
     <div className="space-y-4">
       <Field label="Resolution" required><TextArea rows={2} value={resolution} onChange={e => setResolution(e.target.value)} /></Field>
-      <Field label="Actual Cost (₹)"><Input type="number" min={0} value={actualCost} onChange={e => setActualCost(Number(e.target.value))} /></Field>
+      <div className="grid grid-cols-2 gap-4">
+        <Field label="Actual Cost (₹)"><Input type="number" min={0} value={actualCost} onChange={e => setActualCost(Number(e.target.value))} /></Field>
+        {/* AUDIT fix B12: classify at close -- 'Capital' queues a separate approval before this
+            cost is added to the asset's cost basis; it never capitalises anything by itself. */}
+        <Field label="Cost Classification">
+          <Select value={costClassification} onChange={e => setCostClassification(e.target.value as RepairCostClassification)}>
+            <option value="Revenue">Revenue expense (routine repair)</option>
+            <option value="Capital">Capital upgrade (add to asset cost, needs approval)</option>
+          </Select>
+        </Field>
+      </div>
       <div>
         <div className="flex justify-between items-center mb-2"><p className="text-sm font-medium">Parts Replaced</p><SecondaryButton onClick={addPart} icon={<Icon name="plus" className="w-4 h-4" />}>Add Part</SecondaryButton></div>
         <div className="space-y-2">
@@ -257,7 +334,7 @@ const CloseTicketForm: React.FC<{ estimatedCost: number; onSubmit: (resolution: 
       </div>
       <Checkbox label="Recommend replacing this asset instead of further repair" checked={recommendReplacement} onChange={setRecommendReplacement} />
       <div className="flex justify-end">
-        <PrimaryButton disabled={!resolution} onClick={() => onSubmit(resolution, actualCost, parts.filter(p => p.componentName), recommendReplacement)}>Close Ticket</PrimaryButton>
+        <PrimaryButton disabled={!resolution} onClick={() => onSubmit(resolution, actualCost, parts.filter(p => p.componentName), recommendReplacement, costClassification)}>Close Ticket</PrimaryButton>
       </div>
     </div>
   );

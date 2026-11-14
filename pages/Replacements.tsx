@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useAssetStore } from '../store/AssetStore';
 import { ApprovalDocType, ApprovalStatus, AssetStatus, DocStatus, Replacement, ReplacementReason } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect } from '../components/ui/Table';
+import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
 import { StatusBadge } from '../components/ui/Badge';
 import { Drawer, Modal } from '../components/ui/Overlay';
 import { Field, Input, Select, TextArea, PrimaryButton } from '../components/ui/FormControls';
@@ -11,6 +12,10 @@ import Icon from '../components/icons/Icon';
 import { formatCurrency, formatDate, today } from '../lib/format';
 import { useToast } from '../components/ui/Toast';
 import { canEditModule, getCustomRole } from '../lib/permissions';
+// AUDIT fix C1 ("One asset in several open documents"): hide an asset already claimed by an
+// open transfer/gate pass/disposal/replacement from this picker, instead of only finding out
+// at submit time (createReplacement's matching guard in store/AssetStore.tsx).
+import { isAssetLocked } from '../lib/assetLock';
 
 const Replacements: React.FC = () => {
   const { state, currentUser, me, createReplacement, actOnReplacement, completeReplacement, hasActiveDoaRules } = useAssetStore();
@@ -24,6 +29,8 @@ const Replacements: React.FC = () => {
   const [completeOpen, setCompleteOpen] = useState(false);
 
   const filtered = statusFilter === 'all' ? replacements : replacements.filter(r => r.status === statusFilter);
+  // AUDIT fix D2: see lib/pagination.ts.
+  const { pageItems: pagedReplacements, ...pager } = usePagination(filtered, { resetKey: statusFilter });
   const selectedLive = selected ? replacements.find(r => r.id === selected.id) || selected : null;
   const assetOf = (id: string) => assets.find(a => a.id === id);
 
@@ -38,7 +45,7 @@ const Replacements: React.FC = () => {
         <TableCard>
           <THead columns={['Replacement No.', 'Old Asset', 'Reason', 'Est. Cost', 'New Asset', 'Status', '']} />
           <tbody>
-            {filtered.map(r => (
+            {pagedReplacements.map(r => (
               <Tr key={r.id} onClick={() => setSelected(r)}>
                 <Td className="font-mono text-xs">{r.replacementNo}</Td>
                 <Td className="font-mono text-xs">{assetOf(r.oldAssetId)?.assetTag}</Td>
@@ -51,6 +58,9 @@ const Replacements: React.FC = () => {
             ))}
           </tbody>
         </TableCard>
+      )}
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
       )}
 
       <Drawer isOpen={!!selectedLive} onClose={() => setSelected(null)} title={selectedLive?.replacementNo || ''} subtitle={selectedLive ? assetOf(selectedLive.oldAssetId)?.name : ''}>
@@ -65,6 +75,10 @@ const Replacements: React.FC = () => {
               <dt className="text-text-light">Estimated Cost</dt><dd className="text-right font-medium">{formatCurrency(selectedLive.estimatedCost)}</dd>
               {selectedLive.ticketNo && <><dt className="text-text-light">Source Ticket</dt><dd className="text-right font-medium">{selectedLive.ticketNo}</dd></>}
               {selectedLive.newAssetId && <><dt className="text-text-light">New Asset</dt><dd className="text-right font-medium">{assetOf(selectedLive.newAssetId)?.assetTag}</dd></>}
+              {/* AUDIT fix C4: the disposal auto-created on completion to actually derecognise
+                  the old asset, and the realised value / vendor credit captured for it. */}
+              {selectedLive.linkedDisposalNo && <><dt className="text-text-light">Linked Disposal</dt><dd className="text-right font-medium">{selectedLive.linkedDisposalNo}</dd></>}
+              {selectedLive.realisedValue != null && <><dt className="text-text-light">Realised Value</dt><dd className="text-right font-medium">{formatCurrency(selectedLive.realisedValue)}</dd></>}
             </dl>
             {selectedLive.remarks && <p className="text-sm text-text-light italic">{selectedLive.remarks}</p>}
             <section>
@@ -77,9 +91,10 @@ const Replacements: React.FC = () => {
                 currentUser={currentUser}
                 employees={state.employees}
                 delegations={state.delegations}
-                onDecide={(decision, remarks) => {
-                  actOnReplacement(selectedLive.id, decision, remarks);
-                  showToast(`Replacement ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                onDecide={async (decision, remarks) => {
+                  const res = await actOnReplacement(selectedLive.id, decision, remarks);
+                  if (res.ok) showToast(`Replacement ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                  else showToast(res.error || 'Could not record the decision.', 'error');
                 }}
               />
             </section>
@@ -92,9 +107,9 @@ const Replacements: React.FC = () => {
 
       <Modal isOpen={newOpen} onClose={() => setNewOpen(false)} title="New Replacement Request" wide>
         <NewReplacementForm
-          assets={assets.filter(a => a.status !== AssetStatus.Sold && a.status !== AssetStatus.Scrapped && a.status !== AssetStatus.WrittenOff)}
+          assets={assets.filter(a => a.status !== AssetStatus.Sold && a.status !== AssetStatus.Scrapped && a.status !== AssetStatus.WrittenOff && !isAssetLocked(a.id, state))}
           requesterId={me?.id || currentUser.id}
-          onSubmit={draft => {
+          onSubmit={async draft => {
             // AUDIT fix GOV-01 (extended to Replacements): see Requisitions/PurchaseOrders for
             // the original fix — a document type with zero configured DOA rules would otherwise
             // auto-approve silently regardless of value.
@@ -102,9 +117,13 @@ const Replacements: React.FC = () => {
               showToast('No DOA approval rules exist for Replacements yet. Ask your Superadmin to configure Governance → DOA Rules before this can be submitted.', 'error');
               return;
             }
-            createReplacement(draft);
-            showToast('Replacement request submitted.');
-            setNewOpen(false);
+            try {
+              await createReplacement(draft);
+              showToast('Replacement request submitted.');
+              setNewOpen(false);
+            } catch (e) {
+              showToast(e instanceof Error ? e.message : 'Could not submit replacement request.', 'error');
+            }
           }}
         />
       </Modal>
@@ -112,9 +131,15 @@ const Replacements: React.FC = () => {
       {selectedLive && (
         <Modal isOpen={completeOpen} onClose={() => setCompleteOpen(false)} title="Complete Replacement">
           <CompleteForm
-            candidates={assets.filter(a => a.status === AssetStatus.InStore && a.categoryId === assetOf(selectedLive.oldAssetId)?.categoryId)}
+            candidates={assets.filter(a => a.status === AssetStatus.InStore && a.categoryId === assetOf(selectedLive.oldAssetId)?.categoryId && !isAssetLocked(a.id, state))}
             source={selectedLive.newAssetSource}
-            onSubmit={newAssetId => { completeReplacement(selectedLive.id, newAssetId); showToast('Replacement completed.'); setCompleteOpen(false); }}
+            disposition={selectedLive.oldAssetDisposition}
+            onSubmit={async (newAssetId, realisedValue) => {
+              const res = await completeReplacement(selectedLive.id, newAssetId, realisedValue);
+              if (!res.ok) { showToast(res.error || 'Could not complete replacement.', 'error'); return; }
+              showToast('Replacement completed.');
+              setCompleteOpen(false);
+            }}
           />
         </Modal>
       )}
@@ -153,8 +178,24 @@ const NewReplacementForm: React.FC<{
   );
 };
 
-const CompleteForm: React.FC<{ candidates: { id: string; assetTag: string; name: string }[]; source: string; onSubmit: (newAssetId: string | undefined) => void }> = ({ candidates, source, onSubmit }) => {
+// AUDIT fix C4 ("Replacement does not derecognise the old asset"): completing a replacement now
+// auto-creates a linked, already-Completed Disposal for every disposition except "Return to
+// Store" (see completeReplacement in store/AssetStore.tsx) -- so a Sell or Return to Vendor
+// needs the realised value / vendor credit captured right here, the same way a normal Disposal
+// captures its sale consideration. Scrap and Write-Off always derecognise at ₹0 (no
+// consideration), so no input is shown for them.
+const REALISED_VALUE_DISPOSITIONS: Replacement['oldAssetDisposition'][] = ['Sell', 'Return to Vendor'];
+
+const CompleteForm: React.FC<{
+  candidates: { id: string; assetTag: string; name: string }[];
+  source: string;
+  disposition: Replacement['oldAssetDisposition'];
+  onSubmit: (newAssetId: string | undefined, realisedValue: number) => void;
+}> = ({ candidates, source, disposition, onSubmit }) => {
   const [newAssetId, setNewAssetId] = useState(candidates[0]?.id || '');
+  const [realisedValue, setRealisedValue] = useState(0);
+  const needsRealisedValue = REALISED_VALUE_DISPOSITIONS.includes(disposition);
+
   return (
     <div className="space-y-4">
       {source === 'From Store' ? (
@@ -166,8 +207,19 @@ const CompleteForm: React.FC<{ candidates: { id: string; assetTag: string; name:
       ) : (
         <p className="text-sm text-text-light">Source is "{source}" — record the new asset via GRN/purchase, then link it here once available.</p>
       )}
+      {needsRealisedValue && (
+        <Field
+          label={disposition === 'Return to Vendor' ? 'Vendor Credit (₹)' : 'Sale Value (₹)'}
+          hint="Recorded as the realised value on the linked disposal this creates."
+        >
+          <Input type="number" min={0} value={realisedValue} onChange={e => setRealisedValue(Number(e.target.value))} />
+        </Field>
+      )}
+      {disposition !== 'Return to Store' && disposition !== 'Sell' && disposition !== 'Return to Vendor' && (
+        <p className="text-xs text-text-light">This will auto-create a linked disposal (no sale consideration for {disposition}).</p>
+      )}
       <div className="flex justify-end">
-        <PrimaryButton onClick={() => onSubmit(source === 'From Store' && newAssetId ? newAssetId : undefined)}>Complete Replacement</PrimaryButton>
+        <PrimaryButton onClick={() => onSubmit(source === 'From Store' && newAssetId ? newAssetId : undefined, needsRealisedValue ? realisedValue : 0)}>Complete Replacement</PrimaryButton>
       </div>
     </div>
   );

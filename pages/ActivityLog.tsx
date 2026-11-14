@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useAssetStore } from '../store/AssetStore';
 import { ActivityEntry, UserRole } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, SearchInput, FilterSelect } from '../components/ui/Table';
+import { ListToolbar, TableCard, THead, Tr, Td, SearchInput, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
 import { Pill } from '../components/ui/Badge';
 import { SecondaryButton } from '../components/ui/FormControls';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -28,6 +29,9 @@ const ActivityLog: React.FC = () => {
     const matchesEntity = entityFilter === 'all' || a.entityType === entityFilter;
     return matchesSearch && matchesSeverity && matchesEntity;
   });
+
+  // AUDIT fix D2: the audit trail is unbounded by nature -- see lib/pagination.ts.
+  const { pageItems: pagedActivity, ...pager } = usePagination(filtered, { resetKey: `${search}|${severityFilter}|${entityFilter}` });
 
   // Week 2-4 backlog: export/reporting. Same "export what's on screen" rule as Asset Register —
   // the audit trail is exactly the kind of thing that gets pulled into a compliance report.
@@ -61,7 +65,7 @@ const ActivityLog: React.FC = () => {
         <TableCard>
           <THead columns={['When', 'Actor', 'Action', 'Reference', 'Summary', 'Severity']} />
           <tbody>
-            {filtered.map(a => (
+            {pagedActivity.map(a => (
               <Tr key={a.id}>
                 <Td className="whitespace-nowrap text-text-light">{a.timestamp}</Td>
                 <Td>
@@ -76,6 +80,9 @@ const ActivityLog: React.FC = () => {
             ))}
           </tbody>
         </TableCard>
+      )}
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
       )}
     </div>
   );

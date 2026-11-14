@@ -11,18 +11,24 @@ export const Modal: React.FC<{
 }> = ({ isOpen, onClose, title, children, wide }) => {
   if (!isOpen) return null;
   return (
-    <div className="fixed inset-0 bg-slate-900/50 z-50 flex justify-center items-start sm:items-center p-4 overflow-y-auto animate-fade-in" onClick={onClose}>
+    <div className="fixed inset-0 bg-slate-900/50 z-50 flex justify-center items-center p-4 animate-fade-in" onClick={onClose}>
+      {/* max-h + flex-col + overflow-y-auto on the BODY only (not this whole box, and not the
+       * backdrop) is deliberate: centering a flex item taller than its scrollable container is a
+       * well-known browser trap where both ends of the item become unreachable by scrolling --
+       * which is exactly what was cutting these forms off at the top AND bottom. Capping this
+       * box's own height and keeping the header pinned while only the body scrolls (same pattern
+       * the Drawer below already uses) means a long form always stays fully reachable. */}
       <div
-        className={`bg-card rounded-xl shadow-xl w-full ${wide ? 'max-w-2xl' : 'max-w-md'} my-8 animate-scale-in`}
+        className={`bg-card rounded-xl shadow-xl w-full ${wide ? 'max-w-2xl' : 'max-w-md'} max-h-[calc(100vh-2rem)] flex flex-col animate-scale-in`}
         onClick={e => e.stopPropagation()}
       >
-        <div className="flex justify-between items-center px-6 py-4 border-b border-border">
+        <div className="flex justify-between items-center px-6 py-4 border-b border-border shrink-0">
           <h2 className="text-lg font-semibold text-text-main">{title}</h2>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600" aria-label="Close">
             <Icon name="close" className="w-5 h-5" />
           </button>
         </div>
-        <div className="p-6">{children}</div>
+        <div className="p-6 overflow-y-auto">{children}</div>
       </div>
     </div>
   );
@@ -77,12 +83,12 @@ export const ConfirmModal: React.FC<{
   if (!isOpen) return null;
   return (
     <div className="fixed inset-0 bg-slate-900/60 z-[60] flex justify-center items-center p-4 animate-fade-in" onClick={onClose}>
-      <div className="bg-card rounded-xl shadow-xl w-full max-w-md animate-scale-in" onClick={e => e.stopPropagation()}>
-        <div className="p-6">
+      <div className="bg-card rounded-xl shadow-xl w-full max-w-md max-h-[calc(100vh-2rem)] flex flex-col animate-scale-in" onClick={e => e.stopPropagation()}>
+        <div className="p-6 overflow-y-auto">
           <h3 className="text-lg font-bold text-text-main">{title}</h3>
           <p className="mt-2 text-sm text-text-light">{message}</p>
         </div>
-        <div className="flex justify-end items-center px-6 py-4 bg-slate-50 rounded-b-xl gap-3">
+        <div className="flex justify-end items-center px-6 py-4 bg-slate-50 rounded-b-xl gap-3 shrink-0">
           <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-border rounded-md shadow-sm hover:bg-gray-50">
             Cancel
           </button>

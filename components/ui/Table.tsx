@@ -56,3 +56,47 @@ export const FilterSelect: React.FC<{ value: string; onChange: (v: string) => vo
     ))}
   </select>
 );
+
+const PAGE_SIZE_OPTIONS = [25, 50, 100];
+
+/** Page-size + prev/next control for a paginated list (AUDIT fix D2 -- see lib/pagination.ts for
+ *  the full scope/disclosure). Rendered as its own bar directly under a TableCard; omitted
+ *  entirely by pages whose list is small and bounded by nature. */
+export const Pager: React.FC<{
+  page: number;
+  pageCount: number;
+  pageSize: number;
+  rangeLabel: string;
+  onPageChange: (page: number) => void;
+  onPageSizeChange: (size: number) => void;
+}> = ({ page, pageCount, pageSize, rangeLabel, onPageChange, onPageSizeChange }) => (
+  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mt-2 px-4 py-2.5 border border-border rounded-xl bg-card text-sm">
+    <span className="text-text-light text-xs">{rangeLabel}</span>
+    <div className="flex items-center gap-2">
+      <select
+        value={pageSize}
+        onChange={e => onPageSizeChange(Number(e.target.value))}
+        className="px-2 py-1 border border-border rounded-lg text-xs bg-white focus:ring-2 focus:ring-primary outline-none"
+      >
+        {PAGE_SIZE_OPTIONS.map(n => <option key={n} value={n}>{n} / page</option>)}
+      </select>
+      <button
+        type="button"
+        disabled={page <= 1}
+        onClick={() => onPageChange(page - 1)}
+        className="px-2.5 py-1 border border-border rounded-lg text-xs disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 transition-colors"
+      >
+        Prev
+      </button>
+      <span className="text-text-light text-xs whitespace-nowrap">Page {page} of {pageCount}</span>
+      <button
+        type="button"
+        disabled={page >= pageCount}
+        onClick={() => onPageChange(page + 1)}
+        className="px-2.5 py-1 border border-border rounded-lg text-xs disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 transition-colors"
+      >
+        Next
+      </button>
+    </div>
+  </div>
+);

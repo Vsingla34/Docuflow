@@ -41,9 +41,37 @@ export const addDays = (value: string, days: number): string => {
   return date.toISOString().split('T')[0];
 };
 
-export const fiscalYear = (value: string = today()): string => {
+// AUDIT fix D8 (Code Review and Change Report, Phase 3): "Fixed financial-year rule (Low).
+// fiscalYear assumes an April start. Fix: company-level fiscal calendar setting." fiscalYear
+// used to hardcode month index 3 (April, 0-indexed) as every financial year's start -- correct
+// for India's own fiscal year, which is what every existing caller in this app was written
+// against, but wrong for a company that reports on a calendar year or any other start month.
+// `startMonth` (1-12, 1 = January) is now a parameter instead of a hardcoded constant, defaulting
+// to DEFAULT_FISCAL_YEAR_START_MONTH (= April) so every existing call site that doesn't pass one
+// keeps computing EXACTLY the same FY label it always has -- this is purely additive.
+//
+// Scope note (disclosed): only the *computation* of which FY a date falls in changes with
+// startMonth; the "YYYY-YY" label SHAPE itself (e.g. "2026-27") is unchanged even for a
+// calendar-year company, where "2026-27" reads oddly for what is really just "2026". Changing
+// the label format itself would ripple through every document-number series (lib/numbering.ts),
+// every Budget record (types.ts's Budget.fiscalYear), and every report that parses this string
+// back into a year with `.slice(0, 4)` -- a much larger, riskier change than this Low-priority,
+// Effort-S finding calls for. A calendar-year company instead sees "2026-27" mean "the FY
+// starting Jan 2026", which is self-consistent even if the label's suffix is vestigial for that
+// configuration.
+export const DEFAULT_FISCAL_YEAR_START_MONTH = 4;
+
+/** True for a valid calendar month number (1-12). A corrupt/out-of-range setting (0, 13, 4.5,
+ *  NaN, ...) falls back to DEFAULT_FISCAL_YEAR_START_MONTH wherever this is used, rather than
+ *  being clamped to the nearest in-range month -- clamping 13 to 12 (December) would silently
+ *  produce a DIFFERENT, equally arbitrary fiscal calendar instead of the one every caller
+ *  actually intends as the safe fallback. */
+export const isValidMonth = (month: number): boolean => Number.isInteger(month) && month >= 1 && month <= 12;
+
+export const fiscalYear = (value: string = today(), startMonth: number = DEFAULT_FISCAL_YEAR_START_MONTH): string => {
   const date = new Date(value);
-  const year = date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1;
+  const startMonthIndex = (isValidMonth(startMonth) ? startMonth : DEFAULT_FISCAL_YEAR_START_MONTH) - 1;
+  const year = date.getMonth() >= startMonthIndex ? date.getFullYear() : date.getFullYear() - 1;
   return `${year}-${String((year + 1) % 100).padStart(2, '0')}`;
 };
 

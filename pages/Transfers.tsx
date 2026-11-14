@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useAssetStore } from '../store/AssetStore';
 import { ApprovalDocType, ApprovalStatus, AssetStatus, DocStatus, Transfer, TransferType, UserRole } from '../types';
-import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect } from '../components/ui/Table';
+import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect, Pager } from '../components/ui/Table';
+import { usePagination } from '../lib/pagination';
 import { StatusBadge } from '../components/ui/Badge';
 import { Drawer, Modal } from '../components/ui/Overlay';
 import { Field, Input, Select, TextArea, Checkbox, PrimaryButton, SecondaryButton } from '../components/ui/FormControls';
@@ -12,6 +13,10 @@ import { formatCurrency, formatDate, today } from '../lib/format';
 import { useToast } from '../components/ui/Toast';
 import { canEditModule, getCustomRole } from '../lib/permissions';
 import { PageKey } from '../components/layout/nav';
+// AUDIT fix C1 ("One asset in several open documents"): hide an asset already claimed by an
+// open transfer/gate pass/disposal/replacement from this picker, instead of only finding out
+// at submit time (createTransfer's matching guard in store/AssetStore.tsx).
+import { isAssetLocked, LockSourceState } from '../lib/assetLock';
 
 const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNavigate }) => {
   const { state, currentUser, me, createTransfer, actOnTransfer, dispatchTransfer, receiveTransfer, hasActiveDoaRules } = useAssetStore();
@@ -25,6 +30,8 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
 
   const visible = currentUser.role === UserRole.EMPLOYEE && me ? transfers.filter(t => t.requestedById === me.id || t.toCustodianId === me.id || t.fromCustodianId === me.id) : transfers;
   const filtered = statusFilter === 'all' ? visible : visible.filter(t => t.status === statusFilter);
+  // AUDIT fix D2: see lib/pagination.ts.
+  const { pageItems: pagedTransfers, ...pager } = usePagination(filtered, { resetKey: statusFilter });
   const selectedLive = selected ? transfers.find(t => t.id === selected.id) || selected : null;
 
   const empName = (id?: string) => (id ? employees.find(e => e.id === id)?.name || '—' : '—');
@@ -41,7 +48,7 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
         <TableCard>
           <THead columns={['Transfer No.', 'Type', 'From → To', 'Assets', 'Value', 'Status', '']} />
           <tbody>
-            {filtered.map(t => (
+            {pagedTransfers.map(t => (
               <Tr key={t.id} onClick={() => setSelected(t)}>
                 <Td className="font-mono text-xs">{t.transferNo}</Td>
                 <Td>{t.type}</Td>
@@ -54,6 +61,9 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
             ))}
           </tbody>
         </TableCard>
+      )}
+      {filtered.length > 0 && (
+        <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
       )}
 
       <Drawer isOpen={!!selectedLive} onClose={() => setSelected(null)} title={selectedLive?.transferNo || ''} subtitle={selectedLive?.type}>
@@ -86,14 +96,15 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
                 currentUser={currentUser}
                 employees={employees}
                 delegations={state.delegations}
-                onDecide={(decision, remarks) => {
-                  actOnTransfer(selectedLive.id, decision, remarks);
-                  showToast(`Transfer ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                onDecide={async (decision, remarks) => {
+                  const res = await actOnTransfer(selectedLive.id, decision, remarks);
+                  if (res.ok) showToast(`Transfer ${decision.toLowerCase()}.`, decision === ApprovalStatus.Rejected ? 'error' : 'success');
+                  else showToast(res.error || 'Could not record the decision.', 'error');
                 }}
               />
             </section>
             {selectedLive.status === DocStatus.Approved && (
-              <PrimaryButton icon={<Icon name="truck" className="w-4 h-4" />} onClick={() => { dispatchTransfer(selectedLive.id); showToast('Marked as dispatched.'); }}>Mark Dispatched</PrimaryButton>
+              <PrimaryButton icon={<Icon name="truck" className="w-4 h-4" />} onClick={() => { const res = dispatchTransfer(selectedLive.id); if (!res.ok) { showToast(res.error || 'Could not dispatch transfer.', 'error'); return; } showToast('Marked as dispatched.'); }}>Mark Dispatched</PrimaryButton>
             )}
             {selectedLive.status === DocStatus.InTransit && (
               <PrimaryButton icon={<Icon name="check" className="w-4 h-4" />} onClick={() => { receiveTransfer(selectedLive.id, 'Received in good condition.'); showToast('Transfer completed.'); }}>
@@ -110,11 +121,12 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
       <Modal isOpen={newOpen} onClose={() => setNewOpen(false)} title="New Asset Transfer" wide>
         <NewTransferForm
           assets={assets}
+          lockState={state}
           locations={locations}
           departments={departments}
           employees={employees}
           requesterId={me?.id || currentUser.id}
-          onSubmit={draft => {
+          onSubmit={async draft => {
             // AUDIT fix GOV-01 (extended to Transfers): see Requisitions/PurchaseOrders/Disposals
             // for the original fix — a document type with zero configured DOA rules would
             // otherwise auto-approve silently regardless of value.
@@ -122,9 +134,13 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
               showToast('No DOA approval rules exist for Transfers yet. Ask your Superadmin to configure Governance → DOA Rules before this can be submitted.', 'error');
               return;
             }
-            createTransfer(draft);
-            showToast('Transfer request submitted.');
-            setNewOpen(false);
+            try {
+              await createTransfer(draft);
+              showToast('Transfer request submitted.');
+              setNewOpen(false);
+            } catch (e) {
+              showToast(e instanceof Error ? e.message : 'Could not submit transfer.', 'error');
+            }
           }}
         />
       </Modal>
@@ -134,13 +150,19 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
 
 const NewTransferForm: React.FC<{
   assets: { id: string; assetTag: string; name: string; status: AssetStatus; locationId: string; departmentId: string; purchaseCost: number }[];
+  lockState: LockSourceState;
   locations: { id: string; name: string }[];
   departments: { id: string; name: string }[];
   employees: { id: string; name: string }[];
   requesterId: string;
   onSubmit: (draft: Omit<Transfer, 'id' | 'transferNo' | 'status' | 'approvals' | 'createdOn'>) => void;
-}> = ({ assets, locations, departments, employees, requesterId, onSubmit }) => {
-  const movable = useMemo(() => assets.filter(a => [AssetStatus.InStore, AssetStatus.InUse].includes(a.status)), [assets]);
+}> = ({ assets, lockState, locations, departments, employees, requesterId, onSubmit }) => {
+  // AUDIT fix C1: an asset already claimed by another open transfer/gate pass/disposal/
+  // replacement is hidden here, not just rejected at submit time.
+  const movable = useMemo(
+    () => assets.filter(a => [AssetStatus.InStore, AssetStatus.InUse].includes(a.status) && !isAssetLocked(a.id, lockState)),
+    [assets, lockState],
+  );
   const [type, setType] = useState<TransferType>(TransferType.Custodian);
   const [assetIds, setAssetIds] = useState<string[]>([]);
   const [fromLocationId, setFromLocationId] = useState(locations[0]?.id || '');
