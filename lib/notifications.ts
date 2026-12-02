@@ -47,21 +47,34 @@ export const listPendingApprovals = (state: AssetState): PendingApprovalItem[] =
     if (d.status === DocStatus.PendingApproval) items.push({ docType: ApprovalDocType.Disposal, id: d.id, docNo: d.disposalNo, title: d.reason, amount: d.totalRealisedValue, page: 'disposals' });
   });
 
+  // Impairment & Revaluation requests go through the same DOA chain but were never listed here,
+  // so they never reached the bell, the dashboard tile or the My approvals inbox.
+  (state.assetRevaluations || []).forEach(r => {
+    if (r.status === DocStatus.PendingApproval) items.push({ docType: ApprovalDocType.AssetRevaluation, id: r.id, docNo: r.revaluationNo, title: r.reason, amount: Math.abs(r.adjustmentAmount), page: 'assetRevaluations' });
+  });
+
   return items;
+};
+
+/** Each approvable document's chain + who raised it, keyed by document id. */
+export const approvalDocIndex = (state: AssetState): Map<string, { approvals: ApprovalStep[]; initiatorId?: string }> => {
+  const index = new Map<string, { approvals: ApprovalStep[]; initiatorId?: string }>();
+  state.requisitions.forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
+  state.purchaseOrders.forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.createdById }));
+  state.transfers.forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
+  state.gatePasses.forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.issuedById }));
+  state.amcContracts.forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.ownerId }));
+  state.serviceTickets.forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.reportedById }));
+  state.replacements.forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
+  state.disposals.forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
+  (state.assetRevaluations || []).forEach(r => index.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
+  return index;
 };
 
 /** Narrows the full pending list to the ones this signed-in user (directly, or via delegation) can act on right now. */
 export const myPendingApprovals = (state: AssetState, user: User): PendingApprovalItem[] => {
   const all = listPendingApprovals(state);
-  const approvalsById = new Map<string, { approvals: ApprovalStep[]; initiatorId?: string }>();
-  state.requisitions.forEach(r => approvalsById.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
-  state.purchaseOrders.forEach(r => approvalsById.set(r.id, { approvals: r.approvals, initiatorId: r.createdById }));
-  state.transfers.forEach(r => approvalsById.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
-  state.gatePasses.forEach(r => approvalsById.set(r.id, { approvals: r.approvals, initiatorId: r.issuedById }));
-  state.amcContracts.forEach(r => approvalsById.set(r.id, { approvals: r.approvals, initiatorId: r.ownerId }));
-  state.serviceTickets.forEach(r => approvalsById.set(r.id, { approvals: r.approvals, initiatorId: r.reportedById }));
-  state.replacements.forEach(r => approvalsById.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
-  state.disposals.forEach(r => approvalsById.set(r.id, { approvals: r.approvals, initiatorId: r.requestedById }));
+  const approvalsById = approvalDocIndex(state);
 
   return all.filter(item => {
     const doc = approvalsById.get(item.id);

@@ -103,7 +103,7 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Search bar */}
-      <div className="bg-card rounded-xl shadow-sm p-6">
+      <div className="bg-card rounded-xl shadow-sm p-4 sm:p-6">
         <div className="flex items-center gap-3 mb-1">
           <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
             <Icon name="scan" className="w-6 h-6 text-primary" />
@@ -114,18 +114,18 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
           </div>
         </div>
 
-        <div className="flex gap-2 mt-4">
+        <div className="flex flex-col sm:flex-row gap-2 mt-4">
           <input
             ref={inputRef}
             value={query}
             onChange={e => setQuery(e.target.value.toUpperCase())}
             onKeyDown={e => e.key === 'Enter' && handleSearch()}
             placeholder="e.g.  ITL-HO-0007  or  SN-ABC123"
-            className="flex-1 px-4 py-3 border border-border rounded-lg text-sm font-mono focus:ring-2 focus:ring-primary focus:border-primary outline-none bg-white uppercase tracking-widest placeholder:normal-case placeholder:tracking-normal"
+            className="flex-1 min-w-0 w-full px-4 py-3 border border-border rounded-lg text-base sm:text-sm font-mono focus:ring-2 focus:ring-primary focus:border-primary outline-none bg-white uppercase tracking-widest placeholder:normal-case placeholder:tracking-normal"
           />
           <button
             onClick={handleSearch}
-            className="bg-primary text-white px-5 py-3 rounded-lg font-semibold text-sm hover:bg-primary-dark transition-colors flex items-center gap-2"
+            className="bg-primary text-white px-5 py-3 rounded-lg font-semibold text-sm hover:bg-primary-dark transition-colors flex items-center justify-center gap-2"
           >
             <Icon name="search" className="w-4 h-4" />
             Look Up
@@ -133,7 +133,7 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
           {cameraSupported && (
             <button
               onClick={() => setScanning(true)}
-              className="bg-slate-100 text-slate-700 px-5 py-3 rounded-lg font-semibold text-sm hover:bg-slate-200 transition-colors flex items-center gap-2 shrink-0"
+              className="order-first sm:order-none bg-primary/10 sm:bg-slate-100 text-primary sm:text-slate-700 px-5 py-4 sm:py-3 rounded-lg font-semibold text-base sm:text-sm hover:bg-slate-200 transition-colors flex items-center justify-center gap-2 shrink-0 border border-primary/30 sm:border-0"
               title="Scan a QR code with your camera"
             >
               <Icon name="camera" className="w-4 h-4" />
@@ -142,7 +142,7 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
           )}
         </div>
 
-        <p className="text-xs text-text-light mt-2">
+        <p className="hidden sm:block text-xs text-text-light mt-2">
           <Icon name="scan" className="w-3.5 h-3.5 inline mr-1" />
           {cameraSupported
             ? 'Click "Scan QR" to use your device camera, or scan a printed label with your phone\'s camera app — either way it auto-fills and searches'
@@ -156,7 +156,7 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
 
       {/* Not found */}
       {found === 'not-found' && (
-        <div className="bg-card rounded-xl shadow-sm p-8 text-center">
+        <div className="bg-card rounded-xl shadow-sm p-6 sm:p-8 text-center">
           <div className="w-14 h-14 rounded-full bg-red-50 flex items-center justify-center mx-auto mb-3">
             <Icon name="alert" className="w-7 h-7 text-red-500" />
           </div>
@@ -172,13 +172,13 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
         <div className="space-y-4">
           {/* Identity card */}
           <div className="bg-card rounded-xl shadow-sm overflow-hidden">
-            <div className="bg-gradient-to-r from-primary to-primary-dark px-6 py-5 text-white">
-              <div className="flex items-start justify-between gap-4">
+            <div className="bg-gradient-to-r from-primary to-primary-dark px-4 sm:px-6 py-4 sm:py-5 text-white">
+              <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
                 <div>
-                  <p className="font-mono text-2xl font-black tracking-wider">{asset.assetTag}</p>
+                  <p className="font-mono text-xl sm:text-2xl font-black tracking-wider break-all">{asset.assetTag}</p>
                   <p className="text-white/80 text-sm mt-1">{asset.name}</p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <AssetStatusBadge status={asset.status} className="text-xs" />
                   {isAdmin && (
                     <button
@@ -192,7 +192,7 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
               </div>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-4 sm:p-5 space-y-4">
               {/* Basic info — visible to all */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-2 text-sm">
                 <InfoRow label="Category" value={categoryName} />
@@ -256,7 +256,7 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
           </div>
 
           {/* Asset history / timeline — visible to all (events are generic) */}
-          <div className="bg-card rounded-xl shadow-sm p-5">
+          <div className="bg-card rounded-xl shadow-sm p-4 sm:p-5">
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-semibold text-text-main">Asset History</h3>
               <span className="text-xs text-text-light">{asset.history.length} event{asset.history.length !== 1 ? 's' : ''}</span>
@@ -270,7 +270,7 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
 
           {/* Print label — Admin / Mgmt only */}
           {isAdmin && (
-            <div className="bg-card rounded-xl shadow-sm p-5">
+            <div className="bg-card rounded-xl shadow-sm p-4 sm:p-5">
               <h3 className="font-semibold text-text-main mb-4">Asset Label</h3>
               <button
                 onClick={() => setShowLabel(v => !v)}
@@ -296,10 +296,10 @@ const AssetLookup: React.FC<{ onNavigate: (page: PageKey) => void }> = () => {
 };
 
 const InfoRow: React.FC<{ label: string; value: React.ReactNode }> = ({ label, value }) => (
-  <div>
+  <div className="min-w-0">
     <p className="text-xs text-text-light">{label}</p>
-    <div className="font-medium text-text-main mt-0.5">{value}</div>
+    <div className="font-medium text-text-main mt-0.5 break-words">{value}</div>
   </div>
 );
 
-export default AssetLookup; 
+export default AssetLookup;

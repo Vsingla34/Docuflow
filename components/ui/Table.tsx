@@ -36,7 +36,7 @@ export const ListToolbar: React.FC<{ title: string; count?: number; children?: R
       <h2 className="text-xl font-bold text-text-main">{title}</h2>
       {typeof count === 'number' && <span className="text-sm text-text-light">({count})</span>}
     </div>
-    <div className="flex flex-wrap items-center gap-2">{children}</div>
+    <div className="flex flex-wrap items-center gap-2 min-w-0">{children}</div>
   </div>
 );
 
@@ -45,7 +45,7 @@ export const SearchInput: React.FC<{ value: string; onChange: (v: string) => voi
     value={value}
     onChange={e => onChange(e.target.value)}
     placeholder={placeholder}
-    className="w-56 px-3 py-2 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary focus:border-primary outline-none transition bg-white"
+    className="w-full sm:w-56 px-3 py-2 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary focus:border-primary outline-none transition bg-white"
   />
 );
 

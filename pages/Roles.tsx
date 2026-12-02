@@ -14,6 +14,7 @@ const MODULE_GROUPS: { title: string; modules: { key: PermissionModule; label: s
   {
     title: 'Assets', modules: [
       { key: 'assets', label: 'Asset Register' },
+      { key: 'inventory', label: 'Inventory' },
       { key: 'categories', label: 'Categories & Variants' },
       { key: 'projects', label: 'Projects (CWIP)' },
     ]

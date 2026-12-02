@@ -430,6 +430,83 @@ export interface AssetAttachment {
 // The asset itself
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Inventory: goods received on a GRN wait here, NOT in the Asset Register, until they are assigned
+// to an employee or a department. Assignment is what turns a unit into an asset (capitalised,
+// depreciating from the assignment date). See lib/inventory.ts.
+// ---------------------------------------------------------------------------
+export enum InventoryStatus {
+  InInventory = 'In Inventory',
+  Assigned = 'Assigned',
+}
+
+export type CustodyAckStatus = 'Pending' | 'Signed' | 'Declined' | 'Withdrawn';
+
+/** An employee's acknowledgement that an asset is in their custody, with their e-signature. */
+export interface CustodyAck {
+  id: string;
+  ackNo: string;
+  assetId: string;
+  /** Snapshots, so the record still reads correctly if the asset or person is later renamed. */
+  assetTag: string;
+  assetName: string;
+  serialNumber?: string;
+  conditionAtHandover?: string;
+  employeeId: string;
+  employeeName: string;
+  /** Why it was asked for: 'Assigned', 'Transferred', 'Periodic check', 'Requested'. */
+  reason: string;
+  refNo?: string;
+  statement: string;
+  status: CustodyAckStatus;
+  requestedOn: string;
+  requestedBy: string;
+  signedOn?: string;
+  typedName?: string;
+  /** PNG data URL of the drawn signature. */
+  signatureData?: string;
+  /** SHA-256 over the signed content; lets anyone check the record has not been altered. */
+  signatureHash?: string;
+  remarks?: string;
+  declinedReason?: string;
+  withdrawnReason?: string;
+}
+
+export interface InventoryItem {
+  id: string;
+  /** Issued at GRN time from the asset-tag series and kept unchanged when the unit becomes an asset. */
+  itemTag: string;
+  name: string;
+  categoryId: string;
+  variantId?: string;
+  serialNumber: string;
+  vendorId?: string;
+  poNo?: string;
+  grnNo: string;
+  grnId: string;
+  invoiceNo?: string;
+  /** Where the goods physically are (the GRN's receiving location). */
+  locationId: string;
+  /** The department named on the GRN; the assignment may choose a different one. */
+  departmentId: string;
+  receivedOn: string;
+  /** Final per-unit cost (price plus allocated freight/duty/etc.). Becomes the asset's purchase cost. */
+  purchaseCost: number;
+  costBreakdown?: AssetCostBreakdown;
+  usefulLifeYears: number;
+  salvageValuePct: number;
+  depreciationMethod: DepreciationMethod;
+  status: InventoryStatus;
+  /** Set once assigned. */
+  assetId?: string;
+  assignedOn?: string;
+  assignedToEmployeeId?: string;
+  assignedToDepartmentId?: string;
+  /** Set when this record was created by moving an existing In-Store asset into Inventory. That asset
+   *  is archived (not deleted) and restored, with its original id/history, when the unit is assigned. */
+  legacyAssetId?: string;
+}
+
 export enum AssetStatus {
   InStore = 'In Store',
   InUse = 'In Use',
@@ -1868,6 +1945,13 @@ export interface AssetState {
    *  of records nowhere near D1's typed-table volume threshold, with each item's own transaction
    *  history embedded on the record rather than a separate collection. See lib/consumables.ts. */
   consumables: ConsumableItem[];
+  /** Goods received on a GRN and not yet assigned (and assigned history). Persisted via the generic
+   *  app_records mechanism like consumables. See lib/inventory.ts. */
+  inventoryItems: InventoryItem[];
+  /** Custody acknowledgements: an employee's signed confirmation that they hold an asset. Persisted
+   *  via the generic app_records mechanism (gated like Transfers, which employees may already edit).
+   *  See lib/custody.ts. */
+  custodyAcks: CustodyAck[];
   /** AUDIT fix C9 ("meter or usage readings"). Persisted via the generic app_records mechanism,
    *  same reasoning as consumables/insuranceClaims above -- a per-asset reading log, nowhere near
    *  D1's typed-table volume threshold, kept as its own flat collection (rather than embedded on

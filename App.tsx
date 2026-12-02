@@ -3,6 +3,9 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigat
 import { AssetStoreProvider, useAssetStore } from './store/AssetStore';
 import { ToastProvider } from './components/ui/Toast';
 import Sidebar from './components/layout/Sidebar';
+import BottomNav from './components/layout/BottomNav';
+import CommandPalette from './components/layout/CommandPalette';
+import KeyboardShortcuts from './components/layout/KeyboardShortcuts';
 import Header from './components/layout/Header';
 import { PAGE_TITLES, PAGE_PATHS, PAGE_PERMISSION_MODULE, PAGE_ROLES, PageKey, pageKeyFromPath } from './components/layout/nav';
 import { User } from './types';
@@ -32,10 +35,19 @@ const Categories = lazy(() => import('./pages/Categories'));
 const Requisitions = lazy(() => import('./pages/Requisitions'));
 const PurchaseOrders = lazy(() => import('./pages/PurchaseOrders'));
 const Grns = lazy(() => import('./pages/Grns'));
+const Inventory = lazy(() => import('./pages/Inventory'));
+const MyApprovals = lazy(() => import('./pages/MyApprovals'));
+const CustodyAcks = lazy(() => import('./pages/CustodyAcks'));
+const AssetCatalog = lazy(() => import('./pages/AssetCatalog'));
 const Transfers = lazy(() => import('./pages/Transfers'));
 const GatePasses = lazy(() => import('./pages/GatePasses'));
 const Amc = lazy(() => import('./pages/Amc'));
 const ServiceTickets = lazy(() => import('./pages/ServiceTickets'));
+const ReportedProblems = lazy(() => import('./pages/ReportedProblems'));
+const PublicReport = lazy(() => import('./pages/PublicReport'));
+const RepairAdvisor = lazy(() => import('./pages/RepairAdvisor'));
+const CapexForecast = lazy(() => import('./pages/CapexForecast'));
+const InsuranceGap = lazy(() => import('./pages/InsuranceGap'));
 const Replacements = lazy(() => import('./pages/Replacements'));
 const Disposals = lazy(() => import('./pages/Disposals'));
 // AUDIT fix C9 ("insurance details and claims").
@@ -63,18 +75,27 @@ import Login from './pages/Login';
 import CompanySelection from './pages/CompanySelection';
 import { supabase } from './lib/supabase';
 import { Session } from '@supabase/supabase-js';
+import { isReportPath } from './lib/publicReport';
 
 const PAGES: Record<PageKey, React.ComponentType<{ onNavigate: (page: PageKey) => void }>> = {
   dashboard: Dashboard,
+  myApprovals: MyApprovals,
+  custodyAcks: CustodyAcks,
+  assetCatalog: AssetCatalog,
   assets: AssetRegister,
   categories: Categories,
   requisitions: Requisitions,
   purchaseOrders: PurchaseOrders,
   grns: Grns,
+  inventory: Inventory,
   transfers: Transfers,
   gatePasses: GatePasses,
   amc: Amc,
   serviceTickets: ServiceTickets,
+  reportedProblems: ReportedProblems,
+  repairAdvisor: RepairAdvisor,
+  capexForecast: CapexForecast,
+  insuranceGap: InsuranceGap,
   replacements: Replacements,
   disposals: Disposals,
   insuranceClaims: InsuranceClaims,
@@ -215,6 +236,9 @@ const Layout: React.FC<{ currentUser: User; syncError: string | null; onNavigate
   return (
     <div className="flex h-screen bg-background font-sans text-text-main">
       <Sidebar currentPage={currentPage} setCurrentPage={onNavigate} currentUser={currentUser} />
+      <BottomNav currentPage={currentPage} setCurrentPage={onNavigate} currentUser={currentUser} />
+      <CommandPalette />
+      <KeyboardShortcuts />
       <div className="flex-1 flex flex-col overflow-hidden">
         <Header title={PAGE_TITLES[currentPage]} onNavigate={onNavigate} />
         {syncError && (
@@ -222,7 +246,7 @@ const Layout: React.FC<{ currentUser: User; syncError: string | null; onNavigate
             <strong className="font-semibold">Database sync problem:</strong> {syncError}
           </div>
         )}
-        <main className="flex-1 overflow-x-hidden overflow-y-auto p-5 lg:p-8">
+        <main className="flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-5 pb-24 md:pb-5 lg:p-8">
           <Suspense fallback={<PageLoadingFallback />}>
             <Outlet />
           </Suspense>
@@ -447,6 +471,18 @@ const App: React.FC = () => {
 
     return () => subscription.unsubscribe();
   }, [evaluateSession]);
+
+  // Public QR landing page: anyone may open /report/<token> without signing in. It sits above the
+  // auth gate on purpose and only talks to two anonymous database functions (see supabase/51).
+  if (isReportPath(window.location.pathname)) {
+    return (
+      <ToastProvider>
+        <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-400">Loading…</div>}>
+          <PublicReport />
+        </Suspense>
+      </ToastProvider>
+    );
+  }
 
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-400">Loading Docuflow...</div>;

@@ -12,7 +12,7 @@ import Icon from '../icons/Icon';
  * already-loaded client state (see lib/globalSearch.ts), so there's no extra round-trip and
  * results appear as you type.
  */
-const GlobalSearch: React.FC = () => {
+const GlobalSearch: React.FC<{ fullWidth?: boolean; autoFocus?: boolean; onPick?: () => void }> = ({ fullWidth = false, autoFocus = false, onPick }) => {
     const { state } = useAssetStore();
     const navigate = useNavigate();
     const [query, setQuery] = useState('');
@@ -41,29 +41,32 @@ const GlobalSearch: React.FC = () => {
         };
     }, []);
 
+    useEffect(() => { if (autoFocus) inputRef.current?.focus(); }, [autoFocus]);
+
     const goTo = (r: SearchResult) => {
         navigate(r.assetId ? `${PAGE_PATHS[r.page]}?asset=${r.assetId}` : PAGE_PATHS[r.page]);
         setOpen(false);
         setQuery('');
+        onPick?.();
     };
 
     return (
-        <div ref={rootRef} className="relative w-full max-w-xs">
+        <div ref={rootRef} className={`relative w-full ${fullWidth ? '' : 'max-w-xs'}`}>
             <div className="relative">
                 <Icon name="search" className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
+                <input data-global-search
                     ref={inputRef}
                     type="text"
                     value={query}
                     onChange={e => { setQuery(e.target.value); setOpen(true); }}
                     onFocus={() => setOpen(true)}
-                    placeholder="Search assets, people, POs..."
-                    className="w-full pl-9 pr-3 py-2 text-sm border border-border rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-primary focus:border-primary outline-none transition"
+                    placeholder={fullWidth ? 'Search assets, people, POs...' : 'Search assets, people, POs...  (Ctrl+K)'}
+                    className={`w-full pl-9 pr-3 py-2 ${fullWidth ? 'text-base' : 'text-sm'} border border-border rounded-lg bg-slate-50 focus:bg-white focus:ring-2 focus:ring-primary focus:border-primary outline-none transition`}
                 />
             </div>
 
             {open && query.trim().length >= 2 && (
-                <div className="absolute left-0 mt-2 w-96 max-w-[90vw] bg-card border border-border rounded-lg shadow-xl z-30 max-h-[28rem] overflow-y-auto">
+                <div className={`absolute left-0 mt-2 ${fullWidth ? 'w-full' : 'w-96 max-w-[90vw]'} bg-card border border-border rounded-lg shadow-xl z-30 max-h-[28rem] overflow-y-auto`}>
                     {results.length === 0 ? (
                         <p className="p-4 text-sm text-text-light">No matches for "{query}".</p>
                     ) : (

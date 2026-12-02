@@ -271,10 +271,14 @@ const Reports: React.FC = () => {
   const vendorName = (id?: string) => state.vendors.find(v => v.id === id)?.name || '';
   const custodianName = (id?: string) => state.employees.find(e => e.id === id)?.name || '';
 
-  // Assets that already existed by the end of the selected financial year.
+  // Assets that already existed by the end of the selected financial year and have been assigned from Inventory (not still In Store).
+  const assignedAssets = useMemo(
+    () => state.assets.filter(a => a.status !== 'In Store'),
+    [state.assets],
+  );
   const inScope = useMemo(
-    () => state.assets.filter(a => (a.capitalizedOn || a.purchaseDate) <= end),
-    [state.assets, end],
+    () => assignedAssets.filter(a => (a.capitalizedOn || a.purchaseDate) <= end),
+    [assignedAssets, end],
   );
 
   const depRows: DepRow[] = useMemo(() => inScope.map(asset => {
@@ -317,8 +321,8 @@ const Reports: React.FC = () => {
   // block-of-assets module).
   const [farBasis, setFarBasis] = useState<DepreciationRateType>(DepreciationRateType.CompaniesAct);
   const farRows: FarRow[] = useMemo(
-    () => buildFarRollForward(state.assets, state.categories, start, end, state.depreciationRateRules, farBasis),
-    [state.assets, state.categories, start, end, state.depreciationRateRules, farBasis],
+    () => buildFarRollForward(assignedAssets, state.categories, start, end, state.depreciationRateRules, farBasis),
+    [assignedAssets, state.categories, start, end, state.depreciationRateRules, farBasis],
   );
   const farTotals = useMemo(() => sumFarRows(farRows), [farRows]);
 

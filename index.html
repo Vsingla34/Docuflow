@@ -7,6 +7,15 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script>
+      // Apply the saved light/dark choice before first paint so dark-mode users never see a white flash. (lib/theme.ts keeps it in sync afterwards.)
+      (function () {
+        try {
+          var p = localStorage.getItem('assetflow:theme') || 'system';
+          if (p === 'dark' || (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark');
+        } catch (e) {}
+      })();
+    </script>
     <script type="module" src="/index.tsx"></script>
   </head>
   <body>

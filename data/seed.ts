@@ -929,4 +929,6 @@ export const buildSeedState = (): AssetState => ({
   pmVisits: [], // AUDIT fix C9 ("preventive maintenance without AMC")
   vendorQuotations: [], // AUDIT fix C9 ("vendor quotations")
   assetReservations: [], // AUDIT fix C9 ("reservation or check-out")
+  inventoryItems: [],
+  custodyAcks: [],
 });

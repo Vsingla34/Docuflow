@@ -29,6 +29,19 @@ import { TwoStepDeleteButton } from '../components/ui/TwoStepDeleteButton';
 import Timeline from '../components/ui/Timeline';
 import Icon from '../components/icons/Icon';
 import { formatCurrency, formatDate, today } from '../lib/format';
+import RegisterViewsMenu from '../components/register/RegisterViewsMenu';
+import ColumnChooser from '../components/register/ColumnChooser';
+import ReportQrModal from '../components/register/ReportQrModal';
+import { RegisterAssetCards } from '../components/register/RegisterAssetCards';
+import { activeFilterCount } from '../lib/registerFilters';
+import { useIsPhone } from '../lib/useMediaQuery';
+import BulkEditModal from '../components/register/BulkEditModal';
+import ImportAssetsWizard from '../components/register/ImportAssetsWizard';
+import {
+  columnsKey, DEFAULT_COLUMNS, REGISTER_COLUMNS, deleteView, normaliseColumns, parseViews, readStored, RegisterFilters, sanitiseFilters, saveView, SavedView, viewsKey, writeStored,
+} from '../lib/registerViews';
+import { BulkEditChanges, BulkEditPlan, describeBulkChanges } from '../lib/bulkEditAssets';
+import { custodyStateOf } from '../lib/custody';
 import { computeDepreciation } from '../lib/depreciation';
 // AUDIT fix C9 ("impairment and revaluation"): see lib/revaluation.ts's own header for exactly
 // what this additional, display-only figure does and does not change.
@@ -80,6 +93,8 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const phone = useIsPhone();
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [locationFilter, setLocationFilter] = useState('all');
   // AUDIT fix C9 ("leased-in and loaned-out assets").
@@ -87,6 +102,7 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
   const [selected, setSelected] = useState<Asset | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [componentOpen, setComponentOpen] = useState(false);
+  const [reportQrOpen, setReportQrOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -96,6 +112,28 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
   // admin goes and looks at what's been archived.
   const [showArchived, setShowArchived] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+
+  // Column choice, saved views and multi-select. Views and columns are a per-person convenience
+  // kept in this browser (see lib/registerViews.ts); they never touch company data.
+  const prefsUser = currentUser.id;
+  const [columns, setColumnsState] = useState<string[]>(() => {
+    const raw = readStored(typeof window !== 'undefined' ? window.localStorage : undefined, columnsKey(currentCompany?.id, prefsUser));
+    try { return raw ? normaliseColumns(JSON.parse(raw)) : [...DEFAULT_COLUMNS]; } catch { return [...DEFAULT_COLUMNS]; }
+  });
+  const [views, setViews] = useState<SavedView[]>(() => parseViews(readStored(typeof window !== 'undefined' ? window.localStorage : undefined, viewsKey(currentCompany?.id, prefsUser))));
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const setColumns = (next: string[]) => {
+    const clean = normaliseColumns(next);
+    setColumnsState(clean);
+    setActiveViewId(null);
+    writeStored(typeof window !== 'undefined' ? window.localStorage : undefined, columnsKey(currentCompany?.id, prefsUser), JSON.stringify(clean));
+  };
+  const persistViews = (next: SavedView[]) => {
+    setViews(next);
+    writeStored(typeof window !== 'undefined' ? window.localStorage : undefined, viewsKey(currentCompany?.id, prefsUser), JSON.stringify(next));
+  };
 
   // AUDIT fix C9 ("Missing lifecycle capabilities" -- Attachments & Photos slice): photos and
   // documents (warranty cards, invoices, insurance papers, condition photos...) attached to the
@@ -303,6 +341,30 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
   // entire filtered set at once -- see lib/pagination.ts for what this does and doesn't cover.
   const { pageItems: pagedAssets, ...pager } = usePagination(filtered, { resetKey: `${search}|${statusFilter}|${categoryFilter}|${locationFilter}|${ownershipFilter}|${showArchived}` });
 
+  // Selection only ever applies to rows currently matching the filters, so a bulk edit can never
+  // touch an asset the person can no longer see.
+  const pickedAssets = useMemo(() => filtered.filter(a => checked.has(a.id)), [filtered, checked]);
+  const pageAllChecked = pagedAssets.length > 0 && pagedAssets.every(a => checked.has(a.id));
+  const toggleChecked = (id: string) => setChecked(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const togglePage = () => setChecked(prev => { const n = new Set(prev); if (pageAllChecked) pagedAssets.forEach(a => n.delete(a.id)); else pagedAssets.forEach(a => n.add(a.id)); return n; });
+  useEffect(() => { setChecked(new Set()); }, [search, statusFilter, categoryFilter, locationFilter, ownershipFilter, showArchived]);
+
+  const currentFilters = (): RegisterFilters => ({ search, status: statusFilter, category: categoryFilter, location: locationFilter, ownership: ownershipFilter, showArchived });
+  const applyView = (v: SavedView) => {
+    const f = sanitiseFilters(v.filters, { categories: categories.map(c => c.id), locations: locations.map(l => l.id), statuses: Object.values(AssetStatus) });
+    setSearch(f.search); setStatusFilter(f.status); setCategoryFilter(f.category); setLocationFilter(f.location); setOwnershipFilter(f.ownership); setShowArchived(f.showArchived);
+    setColumnsState(v.columns);
+    setActiveViewId(v.id);
+  };
+  const saveCurrentView = (name: string): string | null => {
+    const res = saveView(views, name, currentFilters(), columns, uid('view'));
+    if (!res.ok) return res.error;
+    persistViews(res.views);
+    setActiveViewId(res.views.find(v => v.name.toLowerCase() === name.trim().toLowerCase())?.id ?? null);
+    showToast(`View "${name.trim()}" saved.`);
+    return null;
+  };
+
   // Phase 4.1: server-paged path (flag-gated). The full store is still loaded, so the drawer and
   // every action keep working off state.assets; only the LIST comes from the server.
   const [srvPage, setSrvPage] = useState(1);
@@ -313,7 +375,12 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
     employeeScope: currentUser.role === UserRole.EMPLOYEE && me ? { custodianId: me.id, departmentId: me.departmentId } : undefined,
   }), [statusFilter, categoryFilter, locationFilter, ownershipFilter, showArchived, currentUser.role, me]);
   useEffect(() => { setSrvPage(1); }, [search, srvFilters, srvPageSize]);
-  const srv = useAssetsPage({ companyId: currentCompany?.id, page: srvPage, pageSize: srvPageSize, q: search, filters: srvFilters, enabled: SERVER_PAGING });
+  // SERVER_PAGING is a build-time constant, so this is called the same way on every render. When it is
+  // off (the default) react-query is never touched: the register works even without QueryClientProvider.
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  const srv = SERVER_PAGING
+    ? useAssetsPage({ companyId: currentCompany?.id, page: srvPage, pageSize: srvPageSize, q: search, filters: srvFilters })
+    : ({ data: undefined, isLoading: false, isFetching: false, isError: false, error: null } as unknown as ReturnType<typeof useAssetsPage>);
   const srvTotal = srv.data?.total ?? 0;
   const srvPageCount = Math.max(1, Math.ceil(srvTotal / srvPageSize));
   const srvRange = srvTotal === 0 ? '0 of 0' : `${(srvPage - 1) * srvPageSize + 1}-${Math.min(srvPage * srvPageSize, srvTotal)} of ${srvTotal}`;
@@ -372,6 +439,54 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
     { header: 'Lessor', value: a => a.lessorName || '' },
     { header: 'Lease End', value: a => a.leaseEndDate || '' },
   ];
+  // One renderer per column key in REGISTER_COLUMNS (lib/registerViews.ts).
+  const cellFor = (key: string, a: Asset): React.ReactNode => {
+    switch (key) {
+      case 'tag': return <Td className="font-mono text-xs">{a.assetTag}</Td>;
+      case 'asset': return (
+        <Td>
+          <p className="font-medium text-text-main">{a.name}</p>
+          <p className="text-xs text-text-light">{a.serialNumber}</p>
+        </Td>
+      );
+      case 'category': return <Td>{nameOf(a.categoryId, categories)}</Td>;
+      case 'custodian': return <Td>{empName(a.custodianId)}</Td>;
+      case 'department': return <Td>{nameOf(a.departmentId, departments)}</Td>;
+      case 'location': return <Td>{nameOf(a.locationId, locations)}</Td>;
+      case 'status': return (
+        <Td>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <AssetStatusBadge status={a.status} />
+            {isLeasedAsset(a) && <Pill label="Leased" tone="indigo" />}
+            {isArchived(a) && <Pill label="Archived" tone="gray" />}
+          </div>
+        </Td>
+      );
+      case 'condition': return <Td><ConditionBadge condition={a.condition} /></Td>;
+      case 'criticality': return <Td><CriticalityBadge criticality={a.criticality} /></Td>;
+      case 'purchaseDate': return <Td className="whitespace-nowrap">{a.purchaseDate ? formatDate(a.purchaseDate) : '—'}</Td>;
+      case 'purchaseCost': return <Td className="whitespace-nowrap">{formatCurrency(a.purchaseCost)}</Td>;
+      case 'bookValue': return <Td className="font-medium">{formatCurrency(computeDepreciation(a, undefined, state.depreciationRateRules).netBookValue)}</Td>;
+      case 'vendor': return <Td>{a.vendorId ? nameOf(a.vendorId, vendors) : '—'}</Td>;
+      case 'warrantyExpiry': return <Td className="whitespace-nowrap">{a.warrantyExpiry ? formatDate(a.warrantyExpiry) : '—'}</Td>;
+      case 'lastVerified': return <Td className="whitespace-nowrap">{a.lastVerifiedOn ? formatDate(a.lastVerifiedOn) : 'Not yet'}</Td>;
+      default: return <Td />;
+    }
+  };
+
+  const runBulkEdit = (plan: BulkEditPlan, changes: BulkEditChanges) => {
+    const note = describeBulkChanges(changes, (k, v) => (k === 'locationId' ? nameOf(v, locations) : v));
+    let failed = 0;
+    plan.apply.forEach(({ asset, patch }) => {
+      const res = updateAssetFields(asset.id, patch, note);
+      if (!res.ok) failed += 1;
+    });
+    const done = plan.apply.length - failed;
+    showToast(`${done} asset${done === 1 ? '' : 's'} updated${plan.skipped.length ? `, ${plan.skipped.length} skipped` : ''}${failed ? `, ${failed} failed` : ''}.`, failed ? 'error' : 'success');
+    setBulkEditOpen(false);
+    setChecked(new Set());
+  };
+
   const exportAssets = () => {
     downloadCsv(`asset_register_${today()}`, filtered, exportColumns);
     showToast(`Exported ${filtered.length} asset${filtered.length === 1 ? '' : 's'} to CSV.`);
@@ -381,17 +496,29 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
     <div>
       <ListToolbar title="Asset Register" count={SERVER_PAGING ? srvTotal : filtered.length}>
         <SearchInput value={search} onChange={setSearch} placeholder="Search tag, name, serial..." />
-        <FilterSelect value={statusFilter} onChange={setStatusFilter} options={[{ value: 'all', label: 'All statuses' }, ...Object.values(AssetStatus).map(s => ({ value: s, label: s }))]} />
-        <FilterSelect value={categoryFilter} onChange={setCategoryFilter} options={[{ value: 'all', label: 'All categories' }, ...categories.map(c => ({ value: c.id, label: c.name }))]} />
-        <FilterSelect value={locationFilter} onChange={setLocationFilter} options={[{ value: 'all', label: 'All locations' }, ...locations.map(l => ({ value: l.id, label: l.name }))]} />
-        {/* AUDIT fix C9 ("leased-in and loaned-out assets"). */}
-        <FilterSelect value={ownershipFilter} onChange={setOwnershipFilter} options={[{ value: 'all', label: 'Owned & Leased' }, { value: 'Owned', label: 'Owned only' }, { value: 'Leased', label: 'Leased only' }]} />
-        {/* AUDIT fix C7: off by default -- an archived asset is meant to be out of everyday view. */}
-        <label className="flex items-center gap-1.5 text-sm text-text-light whitespace-nowrap cursor-pointer">
-          <input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} className="rounded border-border text-primary" />
-          Show archived
-        </label>
-        <div className="flex items-center gap-2">
+        <button type="button" onClick={() => setFiltersOpen(o => !o)} aria-expanded={filtersOpen}
+          className="sm:hidden inline-flex items-center justify-center gap-2 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm font-semibold text-text-main">
+          Filters{activeFilterCount({ status: statusFilter, category: categoryFilter, location: locationFilter, ownership: ownershipFilter, showArchived }) > 0 && (
+            <span className="rounded-full bg-primary text-white text-xs px-2 py-0.5">{activeFilterCount({ status: statusFilter, category: categoryFilter, location: locationFilter, ownership: ownershipFilter, showArchived })}</span>
+          )}
+          <span aria-hidden="true">{filtersOpen ? '▴' : '▾'}</span>
+        </button>
+        <div className={`${filtersOpen ? 'grid' : 'hidden'} grid-cols-2 gap-2 w-full sm:contents [&_select]:w-full sm:[&_select]:w-auto`}>
+          <FilterSelect value={statusFilter} onChange={setStatusFilter} options={[{ value: 'all', label: 'All statuses' }, ...Object.values(AssetStatus).map(s => ({ value: s, label: s }))]} />
+          <FilterSelect value={categoryFilter} onChange={setCategoryFilter} options={[{ value: 'all', label: 'All categories' }, ...categories.map(c => ({ value: c.id, label: c.name }))]} />
+          <FilterSelect value={locationFilter} onChange={setLocationFilter} options={[{ value: 'all', label: 'All locations' }, ...locations.map(l => ({ value: l.id, label: l.name }))]} />
+          {/* AUDIT fix C9 ("leased-in and loaned-out assets"). */}
+          <FilterSelect value={ownershipFilter} onChange={setOwnershipFilter} options={[{ value: 'all', label: 'Owned & Leased' }, { value: 'Owned', label: 'Owned only' }, { value: 'Leased', label: 'Leased only' }]} />
+          {/* AUDIT fix C7: off by default -- an archived asset is meant to be out of everyday view. */}
+          <label className="flex items-center gap-1.5 text-sm text-text-light whitespace-nowrap cursor-pointer">
+            <input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} className="rounded border-border text-primary" />
+            Show archived
+          </label>
+        </div>
+        <div className="flex items-center gap-2 w-full sm:w-auto overflow-x-auto sm:overflow-visible pb-1 sm:pb-0 [&>*]:shrink-0 [&_button]:whitespace-nowrap">
+          <RegisterViewsMenu views={views} activeId={activeViewId} onApply={applyView} onSave={saveCurrentView}
+            onDelete={v => { persistViews(deleteView(views, v.id)); if (activeViewId === v.id) setActiveViewId(null); showToast(`View "${v.name}" deleted.`); }} />
+          {!SERVER_PAGING && <ColumnChooser columns={columns} onChange={setColumns} />}
           <SecondaryButton icon={<Icon name="download" className="w-4 h-4" />} onClick={exportAssets} disabled={filtered.length === 0}>
             Export CSV
           </SecondaryButton>
@@ -403,7 +530,7 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
               <SecondaryButton icon={<Icon name="arrowLeft" className="w-4 h-4 rotate-90" />} onClick={() => setBulkOpen(true)}>
                 Bulk Upload
               </SecondaryButton>
-              <PrimaryButton icon={<Icon name="plus" className="w-4 h-4" />} onClick={() => setManualOpen(true)}>
+              <PrimaryButton className="order-first sm:order-none" icon={<Icon name="plus" className="w-4 h-4" />} onClick={() => setManualOpen(true)}>
                 Add Asset
               </PrimaryButton>
             </>
@@ -431,32 +558,67 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
       ) : filtered.length === 0 ? (
         <TableCard><tbody><tr><td><EmptyState icon="box" title="No assets found" message="Try adjusting your filters." /></td></tr></tbody></TableCard>
       ) : (
-        <TableCard>
-          <THead columns={['Tag', 'Asset', 'Category', 'Custodian', 'Location', 'Status', 'Condition', 'Book Value']} />
-          <tbody>
-            {pagedAssets.map(a => (
-              <Tr key={a.id} onClick={() => setSelected(a)}>
-                <Td className="font-mono text-xs">{a.assetTag}</Td>
-                <Td>
-                  <p className="font-medium text-text-main">{a.name}</p>
-                  <p className="text-xs text-text-light">{a.serialNumber}</p>
-                </Td>
-                <Td>{nameOf(a.categoryId, categories)}</Td>
-                <Td>{empName(a.custodianId)}</Td>
-                <Td>{nameOf(a.locationId, locations)}</Td>
-                <Td>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <AssetStatusBadge status={a.status} />
-                    {isLeasedAsset(a) && <Pill label="Leased" tone="indigo" />}
-                    {isArchived(a) && <Pill label="Archived" tone="gray" />}
-                  </div>
-                </Td>
-                <Td><ConditionBadge condition={a.condition} /></Td>
-                <Td className="font-medium">{formatCurrency(computeDepreciation(a, undefined, state.depreciationRateRules).netBookValue)}</Td>
-              </Tr>
-            ))}
-          </tbody>
-        </TableCard>
+        <>
+          {canEdit && pickedAssets.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-4 py-2 text-sm">
+              <span className="font-semibold">{pickedAssets.length} selected</span>
+              {pageAllChecked && filtered.length > pagedAssets.length && pickedAssets.length < filtered.length && (
+                <button className="text-primary underline" onClick={() => setChecked(new Set(filtered.map(a => a.id)))}>Select all {filtered.length} matching</button>
+              )}
+              <PrimaryButton onClick={() => setBulkEditOpen(true)}>Edit selected</PrimaryButton>
+              <button className="text-text-light underline" onClick={() => setChecked(new Set())}>Clear</button>
+            </div>
+          )}
+          {phone ? (
+            <>
+              {canEdit && (
+                <label className="flex items-center gap-2 mb-2 px-1 text-sm text-text-light">
+                  <input type="checkbox" checked={pageAllChecked} onChange={togglePage} className="w-5 h-5 rounded border-border text-primary" />
+                  Select all on this page
+                </label>
+              )}
+              <RegisterAssetCards
+                assets={pagedAssets}
+                onSelect={setSelected}
+                selectable={canEdit}
+                checked={checked}
+                onToggle={toggleChecked}
+                ctx={{
+                  categoryName: a => nameOf(a.categoryId, categories),
+                  locationName: a => nameOf(a.locationId, locations),
+                  custodianName: a => empName(a.custodianId),
+                  leased: isLeasedAsset,
+                  archived: isArchived,
+                }}
+              />
+            </>
+          ) : (
+            <TableCard>
+              <thead className="bg-slate-50 border-b border-border text-xs text-text-light uppercase tracking-wide">
+                <tr>
+                  {canEdit && (
+                    <th className="py-3 px-4 w-10">
+                      <input type="checkbox" aria-label="Select all on this page" checked={pageAllChecked} onChange={togglePage} className="w-4 h-4 rounded border-border text-primary" />
+                    </th>
+                  )}
+                  {REGISTER_COLUMNS.filter(c => columns.includes(c.key)).map(c => <th key={c.key} className="py-3 px-4 font-semibold whitespace-nowrap">{c.label}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {pagedAssets.map(a => (
+                  <Tr key={a.id} onClick={() => setSelected(a)}>
+                    {canEdit && (
+                      <Td>
+                        <input type="checkbox" aria-label={`Select ${a.assetTag}`} checked={checked.has(a.id)} onClick={e => e.stopPropagation()} onChange={() => toggleChecked(a.id)} className="w-4 h-4 rounded border-border text-primary" />
+                      </Td>
+                    )}
+                    {REGISTER_COLUMNS.filter(c => columns.includes(c.key)).map(c => <React.Fragment key={c.key}>{cellFor(c.key, a)}</React.Fragment>)}
+                  </Tr>
+                ))}
+              </tbody>
+            </TableCard>
+          )}
+        </>
       )}
       {!SERVER_PAGING && filtered.length > 0 && (
         <Pager page={pager.page} pageCount={pager.pageCount} pageSize={pager.pageSize} rangeLabel={pager.rangeLabel} onPageChange={pager.setPage} onPageSizeChange={pager.setPageSize} />
@@ -475,6 +637,7 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
           ) : (
             <>
               <SecondaryButton icon={<Icon name="layers" className="w-4 h-4" />} onClick={() => setComponentOpen(true)}>Add Component</SecondaryButton>
+              <SecondaryButton icon={<Icon name="scan" className="w-4 h-4" />} onClick={() => setReportQrOpen(true)}>Problem QR</SecondaryButton>
               <PrimaryButton icon={<Icon name="pencil" className="w-4 h-4" />} onClick={() => setEditOpen(true)}>Edit</PrimaryButton>
               {canHardDelete(selected) ? (
                 <TwoStepDeleteButton label="Delete" confirmLabel="Confirm delete?" onConfirm={() => handleDeleteAsset(selected)} />
@@ -524,6 +687,13 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 <InfoRow label="Category" value={nameOf(selected.categoryId, categories)} />
                 <InfoRow label="Custodian" value={empName(selected.custodianId)} />
+                <InfoRow label="Custody acknowledgement" value={(() => {
+                  const c = custodyStateOf(selected, state.custodyAcks || []);
+                  if (c.state === 'Signed') return `Signed ${formatDate(c.ack?.signedOn || '')}`;
+                  if (c.state === 'Pending') return 'Waiting for signature';
+                  if (c.state === 'Declined') return `Declined: ${c.ack?.declinedReason || ''}`;
+                  return c.state === 'No custodian' ? '—' : 'Not requested';
+                })()} />
                 <InfoRow label="Department" value={nameOf(selected.departmentId, departments)} />
                 <InfoRow label="Location" value={nameOf(selected.locationId, locations) + (selected.subLocation ? ` (${selected.subLocation})` : '')} />
                 <InfoRow label="Vendor" value={nameOf(selected.vendorId, vendors)} />
@@ -764,6 +934,16 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
         )}
       </Drawer>
 
+      {bulkEditOpen && (
+        <BulkEditModal
+          assets={pickedAssets}
+          locations={locations}
+          openDocLabel={id => openRefs(id)[0]?.label ?? null}
+          onClose={() => setBulkEditOpen(false)}
+          onApply={runBulkEdit}
+        />
+      )}
+
       {selected && (
         <EditAssetModal
           asset={selected}
@@ -783,6 +963,7 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
         />
       )}
 
+      <ReportQrModal asset={reportQrOpen ? selected : null} companyName={currentCompany?.name || ''} onClose={() => setReportQrOpen(false)} />
       {selected && (
         <Modal isOpen={componentOpen} onClose={() => setComponentOpen(false)} title="Add Component">
           <AddComponentForm
@@ -812,7 +993,7 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
         onClose={() => setManualOpen(false)}
       />
 
-      <BulkAssetUploadModal
+      <ImportAssetsWizard
         isOpen={bulkOpen}
         onClose={() => setBulkOpen(false)}
       />
@@ -1364,152 +1545,6 @@ const ManualAssetModal: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ 
         >
           Create Asset
         </PrimaryButton>
-      </div>
-    </Modal>
-  );
-};
-
-const BulkAssetUploadModal: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen, onClose }) => {
-  const { bulkUploadAssets, state } = useAssetStore();
-  const showToast = useToast();
-  const [file, setFile] = useState<File | null>(null);
-  const [uploadErrors, setUploadErrors] = useState<string[]>([]);
-
-  const downloadTemplate = () => {
-    // The last three columns are optional; blank = the category's depreciation settings.
-    const headers = ['AssetTag', 'Name', 'CategoryCode', 'LocationCode', 'DepartmentCode', 'PurchaseCost', 'PurchaseDate', 'DepreciationMethod', 'UsefulLifeYears', 'SalvagePct'];
-    const exampleRows = [
-      ['AST-1001', 'MacBook Pro 16', 'CAT-LAPTOP', 'LOC-01', 'DEPT-IT', '120000', '2023-01-15', 'WDV', '3', '5'],
-      ['AST-1002', 'Office Chair', 'CAT-FURN', 'LOC-02', 'DEPT-HR', '8500', '2023-05-20', '', '', '']
-    ];
-    const csv = [headers.join(','), ...exampleRows.map(r => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'assets_template.csv';
-    a.click();
-  };
-
-  const handleUpload = () => {
-    if (!file) return;
-    setUploadErrors([]);
-    const reader = new FileReader();
-    reader.onload = async e => {
-      const text = e.target?.result as string;
-      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l);
-      if (lines.length <= 1) return;
-
-      const drafts: Omit<Asset, 'id' | 'history'>[] = [];
-      const headers = lines[0].split(',');
-      const errors: string[] = [];
-
-      for (let i = 1; i < lines.length; i++) {
-        const cols = lines[i].split(',');
-        if (cols.length < 7) { errors.push(`Row ${i}: only ${cols.length} columns found; the first 7 (AssetTag to PurchaseDate) are required. Check for a missing or extra comma.`); continue; }
-
-        const norm = (s: string) => (s || '').trim().toLowerCase();
-        const find = <T extends { id: string; code: string; name: string }>(list: T[], key: string) =>
-          list.find(x => norm(x.code) === norm(key)) || list.find(x => x.id === key.trim()) || list.find(x => norm(x.name) === norm(key)) || list.find(x => norm(key) && norm(x.name).includes(norm(key)));
-        const cat = find(state.categories, cols[2]) || state.categories[0];
-        const loc = find(state.locations, cols[3]) || state.locations[0];
-        const dept = find(state.departments, cols[4]) || state.departments[0];
-
-        if (!cat) { errors.push(`Row ${i}: Category '${cols[2]}' not found, and no default category exists.`); continue; }
-        if (!loc) { errors.push(`Row ${i}: Location '${cols[3]}' not found, and no default location exists.`); continue; }
-        if (!dept) { errors.push(`Row ${i}: Department '${cols[4]}' not found, and no default department exists.`); continue; }
-
-        // Dates may be typed day-first (15-01-2023) or ISO (2023-01-15); stored as ISO. Blank = today.
-        const dateRaw = (cols[6] || '').trim();
-        const purchaseIso = dateRaw ? parseFlexibleDate(dateRaw) : today();
-        if (!purchaseIso) { errors.push(`Row ${i} (${cols[0] || cols[1] || 'no tag'}): purchase date '${dateRaw}' is not a valid date. Use DD-MM-YYYY or YYYY-MM-DD, e.g. 15-01-2023.`); continue; }
-        const costRaw = (cols[5] || '').trim();
-        if (costRaw && !Number.isFinite(Number(costRaw))) { errors.push(`Row ${i} (${cols[0] || cols[1] || 'no tag'}): purchase cost '${costRaw}' is not a number. Enter digits only, without commas or the ₹ sign.`); continue; }
-        const hIdx = (name: string) => headers.findIndex(h => h.trim().toLowerCase() === name);
-        const depParsed = parseDepreciationCells(
-          { method: cols[hIdx('depreciationmethod')], life: cols[hIdx('usefullifeyears')], salvage: cols[hIdx('salvagepct')] },
-          (() => { const d = defaultDepreciationFor(cat, state.depreciationRateRules); return { method: d.method, usefulLifeYears: d.usefulLifeYears, salvageValuePct: d.salvageValuePct }; })(),
-        );
-        if (depParsed.error) { errors.push(`Row ${i}: ${depParsed.error}`); continue; }
-
-        drafts.push({
-          assetTag: cols[0],
-          name: cols[1],
-          categoryId: cat.id,
-          locationId: loc.id,
-          departmentId: dept.id,
-          purchaseCost: Number(cols[5]) || 0,
-          purchaseDate: purchaseIso,
-          capitalizedOn: purchaseIso,
-          status: AssetStatus.InStore,
-          condition: AssetCondition.New,
-          criticality: Criticality.Low,
-          serialNumber: '',
-          usefulLifeYears: depParsed.value.usefulLifeYears,
-          salvageValuePct: depParsed.value.salvageValuePct,
-          depreciationMethod: depParsed.value.method,
-        });
-      }
-
-      if (drafts.length > 0) {
-        const result = await bulkUploadAssets(drafts, file.name);
-        if (!result.ok) {
-          setUploadErrors([describeProblem(result.error || 'Upload failed.').title + (describeProblem(result.error || '').detail ? ` ${describeProblem(result.error || '').detail}` : ''), ...errors]);
-          showToast('Upload failed: ' + (result.error || 'database error'), 'error');
-        } else if (errors.length > 0) {
-          setUploadErrors(errors);
-          showToast(`Uploaded ${drafts.length} assets, but ${errors.length} failed.`, 'info');
-        } else {
-          showToast(`Successfully uploaded ${drafts.length} assets.`, 'success');
-          onClose();
-        }
-      } else {
-        if (errors.length > 0) {
-          setUploadErrors(errors);
-          showToast(`Upload failed. See details below.`, 'error');
-        } else {
-          showToast('No valid assets found in CSV.', 'error');
-        }
-      }
-    };
-    reader.readAsText(file);
-  };
-
-  return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Bulk Upload Assets">
-      <div className="space-y-4">
-        <p className="text-sm text-text-light">Upload a CSV file to add multiple assets at once. Download the template below to ensure correct formatting.</p>
-        <p className="text-xs text-text-light">Dates can be written as DD-MM-YYYY (15-01-2023) or YYYY-MM-DD. Leave Purchase Date blank to use today.</p>
-        <button onClick={downloadTemplate} className="text-sm font-medium text-primary hover:underline flex items-center gap-2">
-          <Icon name="arrowLeft" className="w-4 h-4 rotate-[-90deg]" /> Download CSV Template
-        </button>
-        <div className="border-2 border-dashed border-border rounded-xl p-8 text-center bg-slate-50">
-          <input type="file" accept=".csv" className="hidden" id="csv-upload" onChange={e => { setFile(e.target.files?.[0] || null); setUploadErrors([]); }} />
-          <label htmlFor="csv-upload" className="cursor-pointer flex flex-col items-center">
-            <div className="w-12 h-12 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center mb-3">
-              <Icon name="arrowLeft" className="w-6 h-6 rotate-90" />
-            </div>
-            <span className="font-semibold text-text-main">
-              {file ? file.name : 'Click to select CSV file'}
-            </span>
-          </label>
-        </div>
-
-        {uploadErrors.length > 0 && (
-          <div className="mt-4 bg-red-50 border border-red-200 rounded-lg p-4">
-            <h4 className="text-sm font-semibold text-red-800 flex items-center gap-2 mb-2">
-              <Icon name="alertCircle" className="w-4 h-4" /> {uploadErrors.length === 1 ? '1 problem found' : `${uploadErrors.length} problems found`}
-            </h4>
-            <div className="max-h-40 overflow-y-auto text-xs text-red-700 space-y-1">
-              {uploadErrors.map((err, idx) => <p key={idx}>{err}</p>)}
-            </div>
-            <p className="text-xs text-red-600 mt-3 font-medium">Nothing was imported for the rows listed above. Fix them in your CSV and upload again.</p>
-          </div>
-        )}
-      </div>
-      <div className="flex justify-end gap-3 pt-5">
-        <SecondaryButton onClick={onClose}>Cancel</SecondaryButton>
-        <PrimaryButton disabled={!file} onClick={handleUpload}>Upload Assets</PrimaryButton>
       </div>
     </Modal>
   );

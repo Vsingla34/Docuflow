@@ -84,6 +84,12 @@ export const DOC_COLLECTIONS = [
   // records, no DOA chain" reasoning as meterReadings/pmVisits/vendorQuotations above. See
   // lib/assetReservations.ts.
   'assetReservations',
+  // Inventory: received goods waiting to be assigned (see lib/inventory.ts). A per-company list,
+  // generic JSON like consumables; gated by the 'grns' module (supabase/49_inventory_items.sql).
+  'inventoryItems',
+  // Custody acknowledgements with e-signature (see lib/custody.ts). Gated by the 'transfers' module
+  // (supabase/50_custody_acknowledgements.sql), which Employees may already edit.
+  'custodyAcks',
 ] as const;
 export type DocCollection = typeof DOC_COLLECTIONS[number];
 

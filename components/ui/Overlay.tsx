@@ -55,17 +55,17 @@ export const Drawer: React.FC<{
     <div className="fixed inset-0 z-50 flex justify-end">
       <div className="absolute inset-0 bg-slate-900/50 animate-fade-in" onClick={onClose} />
       <div className="relative bg-background w-full max-w-3xl h-full shadow-2xl flex flex-col animate-fade-in-up overflow-hidden">
-        <div className="flex justify-between items-start px-6 py-5 border-b border-border bg-card">
-          <div>
-            <h2 className="text-xl font-bold text-text-main">{title}</h2>
+        <div className="flex justify-between items-start gap-3 px-4 sm:px-6 py-4 sm:py-5 border-b border-border bg-card">
+          <div className="min-w-0">
+            <h2 className="text-lg sm:text-xl font-bold text-text-main break-words">{title}</h2>
             {subtitle && <p className="text-sm text-text-light mt-0.5">{subtitle}</p>}
           </div>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 mt-1" aria-label="Close">
             <Icon name="close" className="w-6 h-6" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">{children}</div>
-        {actions && <div className="border-t border-border bg-card px-6 py-4 flex justify-end gap-3">{actions}</div>}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-6">{children}</div>
+        {actions && <div className="border-t border-border bg-card px-4 sm:px-6 py-3 sm:py-4 flex flex-wrap justify-end gap-2 sm:gap-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{actions}</div>}
       </div>
     </div>
   );

@@ -20,6 +20,8 @@ export const SERIES = {
   assetRevaluation: 'REV',
   // AUDIT fix C9 ("consumables and low-value items").
   consumable: 'CSM',
+  // Custody acknowledgements (employee e-signature on holding an asset).
+  custodyAck: 'CA',
 } as const;
 
 export type SeriesKey = keyof typeof SERIES;

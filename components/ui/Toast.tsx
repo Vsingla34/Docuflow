@@ -62,7 +62,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           <ToastItemView key={item.id} item={item} onClose={() => remove(item.id)} />
         ))}
       </div>
-      <div className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2 items-end">
+      <div className="fixed bottom-20 md:bottom-5 right-5 z-[100] flex flex-col gap-2 items-end">
         {items.filter(i => i.type !== 'error').map(item => (
           <ToastItemView key={item.id} item={item} onClose={() => remove(item.id)} />
         ))}

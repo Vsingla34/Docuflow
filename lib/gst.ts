@@ -132,10 +132,7 @@ export const ineligibleTaxForLine = (lineValue: number, ratePercent: number, itc
 export const findTaxCode = (taxCodes: TaxCode[], id?: string): TaxCode | undefined =>
     id ? taxCodes.find(t => t.id === id && t.active) : undefined;
 
-/** The tax code marked as the default, for a flow (like convertRequisitionToPo) that has to pick
- *  a rate automatically with no per-line UI step of its own. Falls back to the first active code
- *  if none is explicitly marked default, and undefined if the master is empty -- callers should
- *  treat "no tax code configured yet" as 0% rather than resurrecting the old 18% guess. */
+
 export const defaultTaxCode = (taxCodes: TaxCode[]): TaxCode | undefined => {
     const active = taxCodes.filter(t => t.active);
     return active.find(t => t.isDefault) || active[0];

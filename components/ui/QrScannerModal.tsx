@@ -146,23 +146,23 @@ const QrScannerModal: React.FC<QrScannerModalProps> = ({ onDetected, onClose }) 
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[calc(100vh-2rem)] overflow-hidden flex flex-col">
-                <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between shrink-0">
+        <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
+            <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-md max-h-[100dvh] sm:max-h-[calc(100vh-2rem)] overflow-hidden flex flex-col">
+                <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-slate-100 flex items-center justify-between shrink-0">
                     <h3 className="text-lg font-bold text-slate-800">Scan Asset QR Code</h3>
-                    <button onClick={onClose} className="text-slate-400 hover:text-slate-600 transition-colors">
+                    <button onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-slate-600 transition-colors p-1">
                         <Icon name="close" className="w-5 h-5" />
                     </button>
                 </div>
 
-                <div className="p-6 overflow-y-auto">
+                <div className="p-4 sm:p-6 overflow-y-auto pb-[max(1rem,env(safe-area-inset-bottom))]">
                     {error ? (
                         <div className="p-4 bg-red-50 text-red-600 text-sm rounded-xl border border-red-100 flex items-start gap-2">
                             <Icon name="alert" className="w-5 h-5 shrink-0 mt-0.5" />
                             <span>{error}</span>
                         </div>
                     ) : (
-                        <div className="relative rounded-xl overflow-hidden bg-slate-900 aspect-square">
+                        <div className="relative rounded-xl overflow-hidden bg-slate-900 aspect-square max-h-[50vh] mx-auto">
                             <video ref={videoRef} className="w-full h-full object-cover" playsInline muted />
                             {/* Scan frame overlay */}
                             <div className="pointer-events-none absolute inset-6 border-2 border-white/70 rounded-xl" />

@@ -13,6 +13,7 @@ import BulkLabelSheet from '../components/ui/BulkLabelSheet';
 import Icon from '../components/icons/Icon';
 import { formatCurrency, formatDate, today } from '../lib/format';
 import { printGrn } from '../lib/documentPrint';
+import { inventoryItemAsLabelAsset } from '../lib/inventory';
 import { useToast } from '../components/ui/Toast';
 import { canEditModule, getCustomRole } from '../lib/permissions';
 import { PageKey } from '../components/layout/nav';
@@ -43,7 +44,8 @@ const Grns: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNavigate })
 
   const categoryMap = Object.fromEntries(categories.map(c => [c.id, c.name]));
   const locationMap = Object.fromEntries(locations.map(l => [l.id, l.name]));
-  const lastCreatedAssets = assets.filter(a => lastCreatedAssetIds.includes(a.id));
+  // GRN receipts now go to Inventory (not the register); labels print from those inventory units.
+  const lastCreatedAssets = state.inventoryItems.filter(i => lastCreatedAssetIds.includes(i.id)).map(inventoryItemAsLabelAsset);
   // AUDIT fix D2: GRNs accumulate one per receipt over a company's lifetime -- see lib/pagination.ts.
   const { pageItems: pagedGrns, ...pager } = usePagination(grns);
 
@@ -70,7 +72,7 @@ const Grns: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNavigate })
 
       {grns.length === 0 ? <EmptyState icon="receipt" title="No goods received yet" /> : (
         <TableCard>
-          <THead columns={['GRN No.', 'PO No.', 'Vendor', 'Received On', 'Invoice Value', 'Assets Created', '']} />
+          <THead columns={['GRN No.', 'PO No.', 'Vendor', 'Received On', 'Invoice Value', 'Items to Inventory', '']} />
           <tbody>
             {pagedGrns.map(g => (
               <Tr key={g.id} onClick={() => setSelected(g)}>
@@ -163,17 +165,25 @@ const Grns: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNavigate })
               {selected.inspectionRemarks && <p className="text-xs text-text-light italic mt-2">{selected.inspectionRemarks}</p>}
             </section>
             <section>
-              <h3 className="text-sm font-semibold mb-2">Assets Created</h3>
+              <h3 className="text-sm font-semibold mb-2">Items Added to Inventory</h3>
+              <p className="text-xs text-text-light mb-2">Units become assets when they are assigned to an employee or department.</p>
               <div className="flex flex-wrap gap-1.5">
                 {selected.createdAssetIds.map(id => {
-                  const asset = assets.find(a => a.id === id);
-                  return asset ? <button key={id} onClick={() => onNavigate('assets')} className="text-xs font-mono bg-slate-100 hover:bg-slate-200 rounded px-2 py-1">{asset.assetTag}</button> : null;
+                  const item = state.inventoryItems.find(i => i.id === id);
+                  const asset = item?.assetId ? assets.find(a => a.id === item.assetId) : assets.find(a => a.id === id);
+                  const tag = item?.itemTag || asset?.assetTag;
+                  return tag ? <button key={id} onClick={() => onNavigate(asset ? 'assets' : 'inventory')} className="text-xs font-mono bg-slate-100 hover:bg-slate-200 rounded px-2 py-1" title={asset ? 'Now an asset' : 'In inventory'}>{tag}{asset ? ' ✓' : ''}</button> : null;
                 })}
               </div>
               {/* Reprint labels from drawer */}
               {selected.createdAssetIds.length > 0 && (
                 <BulkLabelSheet
-                  assets={assets.filter(a => selected.createdAssetIds.includes(a.id))}
+                  assets={selected.createdAssetIds.flatMap(id => {
+                    const item = state.inventoryItems.find(i => i.id === id);
+                    if (item) return [inventoryItemAsLabelAsset(item)];
+                    const legacy = assets.find(a => a.id === id); // GRNs posted before Inventory existed
+                    return legacy ? [legacy] : [];
+                  })}
                   companyName={companyName || 'Your Company'}
                   companyLogoUrl={companyLogoUrl}
                   categoryMap={categoryMap}
@@ -197,7 +207,7 @@ const Grns: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNavigate })
             const res = await postGrn(draft);
             if (!res.ok) { showToast(res.error || 'Could not post GRN.', 'error'); return; }
             setLastCreatedAssetIds(res.createdAssetIds || []);
-            showToast('GRN posted; assets added to the register.');
+            showToast(`GRN posted. ${res.createdAssetIds?.length || 0} item(s) added to Inventory; assign them to make them assets.`);
             setNewOpen(false);
             setShowBulkLabel(true);
           }}

@@ -1,5 +1,5 @@
 import { formatCurrency, formatDate } from './format';
-import { GatePass, Grn, PurchaseOrder, PurchaseOrderLine, Vendor } from '../types';
+import { CustodyAck, GatePass, Grn, PurchaseOrder, PurchaseOrderLine, Vendor } from '../types';
 
 
 const escapeHtml = (value: string | number | null | undefined): string =>
@@ -231,4 +231,35 @@ export const printGatePass = (
     <p class="footer-note">This is a system-generated gate pass from ${escapeHtml(companyName || 'the company')}'s Asset Lifecycle Manager — present with the asset(s) at the gate.</p>
   `;
   openPrintWindow(`Gate Pass ${gatePass.gatePassNo}`, body);
+};
+
+/** A signed (or pending) custody acknowledgement, with the drawn signature and the integrity hash. */
+export const printCustodyAck = (
+  ack: CustodyAck,
+  companyName: string,
+  companyLogoUrl: string | undefined,
+) => {
+  const signed = ack.status === 'Signed';
+  const body = `
+    ${headerHtml(companyName, companyLogoUrl, 'Custody Acknowledgement', ack.ackNo, signed ? 'Signed on' : 'Requested on', signed ? (ack.signedOn || ack.requestedOn) : ack.requestedOn)}
+    <div class="meta-grid">
+      <div><span class="label">Asset</span></div><div class="value">${escapeHtml(ack.assetTag)} · ${escapeHtml(ack.assetName)}</div>
+      <div><span class="label">Serial number</span></div><div class="value">${escapeHtml(ack.serialNumber || '—')}</div>
+      <div><span class="label">Condition at handover</span></div><div class="value">${escapeHtml(ack.conditionAtHandover || '—')}</div>
+      <div><span class="label">Held by</span></div><div class="value">${escapeHtml(ack.employeeName)}</div>
+      <div><span class="label">Reason</span></div><div class="value">${escapeHtml(ack.reason)}${ack.refNo ? ` (${escapeHtml(ack.refNo)})` : ''}</div>
+      <div><span class="label">Status</span></div><div class="value">${escapeHtml(ack.status)}</div>
+    </div>
+    <div class="terms"><p class="title">Declaration</p><p>${escapeHtml(ack.statement)}</p>
+      ${ack.remarks ? `<p class="title" style="margin-top:8px;">Employee remarks</p><p>${escapeHtml(ack.remarks)}</p>` : ''}
+      ${ack.declinedReason ? `<p class="title" style="margin-top:8px;">Declined because</p><p>${escapeHtml(ack.declinedReason)}</p>` : ''}
+    </div>
+    ${signed && ack.signatureData?.startsWith('data:image/png;base64,') ? `
+    <div class="signatures">
+      <div class="box"><img src="${escapeHtml(ack.signatureData)}" alt="signature" style="max-height:70px;display:block;margin-bottom:4px;" />Signed electronically by ${escapeHtml(ack.typedName || ack.employeeName)} on ${escapeHtml(formatDate(ack.signedOn || ''))}</div>
+      <div class="box">Record check (SHA-256)<br /><span style="font-family:'Courier New',monospace;word-break:break-all;">${escapeHtml(ack.signatureHash || '—')}</span></div>
+    </div>` : ''}
+    <p class="footer-note">Electronic acknowledgement recorded in ${escapeHtml(companyName || 'the company')}'s Asset Lifecycle Manager.</p>
+  `;
+  openPrintWindow(`Custody Acknowledgement ${ack.ackNo}`, body);
 };

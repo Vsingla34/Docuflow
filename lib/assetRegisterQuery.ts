@@ -80,6 +80,7 @@ export const fetchAssetsPage = async (query: RegisterQuery): Promise<RegisterPag
     const term = q ? escapeSearch(q) : '';
     if (term) req = req.ilike('search_text', `%${term}%`);
     if (filters.status && filters.status !== 'all') req = req.eq('status', filters.status);
+    else req = req.neq('status', 'In Store');
     if (filters.categoryId && filters.categoryId !== 'all') req = req.eq('category_id', filters.categoryId);
     if (filters.locationId && filters.locationId !== 'all') req = req.eq('location_id', filters.locationId);
     if (filters.ownership === 'Leased') req = req.eq('ownership_type', 'Leased');

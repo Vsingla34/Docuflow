@@ -3,15 +3,23 @@ import type { IconProps } from '../icons/Icon';
 
 export type PageKey =
   | 'dashboard'
+  | 'myApprovals'
+  | 'custodyAcks'
+  | 'assetCatalog'
   | 'assets'
   | 'categories'
   | 'requisitions'
   | 'purchaseOrders'
   | 'grns'
+  | 'inventory'
   | 'transfers'
   | 'gatePasses'
   | 'amc'
   | 'serviceTickets'
+  | 'reportedProblems'
+  | 'repairAdvisor'
+  | 'capexForecast'
+  | 'insuranceGap'
   | 'replacements'
   | 'disposals'
   | 'insuranceClaims'
@@ -53,6 +61,9 @@ export const NAV_SECTIONS: NavSection[] = [
     title: 'Overview',
     items: [
       { key: 'dashboard', label: 'Dashboard', icon: 'home', roles: ALL },
+      { key: 'myApprovals', label: 'My Approvals', icon: 'check', roles: ALL },
+      { key: 'custodyAcks', label: 'Custody Acknowledgements', icon: 'clipboard', roles: ALL },
+      { key: 'assetCatalog', label: 'Request an Asset', icon: 'box', roles: ALL },
       { key: 'employees', label: 'Employees & Users', icon: 'users', roles: [UserRole.SUPERADMIN, UserRole.ADMIN] },
       { key: 'activity', label: 'Activity Log', icon: 'history', roles: [UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.MANAGEMENT, UserRole.AUDITOR] },
       { key: 'masterUploads', label: 'Data Master Uploads', icon: 'arrowLeft', roles: [UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.MANAGEMENT] },
@@ -68,11 +79,20 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
+    title: 'Analytics',
+    items: [
+      { key: 'repairAdvisor', label: 'Repair or Replace', icon: 'wrench', roles: REPORT_ROLES },
+      { key: 'capexForecast', label: 'Capex Forecast', icon: 'receipt', roles: REPORT_ROLES },
+      { key: 'insuranceGap', label: 'Insurance Gaps', icon: 'shield', roles: REPORT_ROLES },
+    ],
+  },
+  {
     title: 'Procurement',
     items: [
       { key: 'requisitions', label: 'Requisitions', icon: 'clipboard', roles: ALL },
       { key: 'purchaseOrders', label: 'Purchase Orders', icon: 'cart', roles: OPS },
       { key: 'grns', label: 'Goods Receipt (GRN)', icon: 'receipt', roles: OPS },
+      { key: 'inventory', label: 'Inventory', icon: 'box', roles: OPS },
     ],
   },
   {
@@ -87,6 +107,7 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { key: 'amc', label: 'AMC Contracts', icon: 'shield', roles: OPS },
       { key: 'serviceTickets', label: 'Repairs & Service', icon: 'wrench', roles: ALL },
+      { key: 'reportedProblems', label: 'Reported Problems', icon: 'alert', roles: [UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.MANAGEMENT] },
       { key: 'replacements', label: 'Replacements', icon: 'swap', roles: OPS },
       { key: 'disposals', label: 'Disposal & Sale', icon: 'trash', roles: OPS },
       // AUDIT fix C9 ("insurance details and claims").
@@ -129,15 +150,23 @@ export const NAV_SECTIONS: NavSection[] = [
 // routes are now access-gated the same way the sidebar already was.
 export const PAGE_PATHS: Record<PageKey, string> = {
   dashboard: '/dashboard',
+  myApprovals: '/my-approvals',
+  custodyAcks: '/custody-acknowledgements',
+  assetCatalog: '/request-asset',
   assets: '/assets',
   categories: '/categories',
   requisitions: '/requisitions',
   purchaseOrders: '/purchase-orders',
   grns: '/grns',
+  inventory: '/inventory',
   transfers: '/transfers',
   gatePasses: '/gate-passes',
   amc: '/amc',
   serviceTickets: '/service-tickets',
+  reportedProblems: '/reported-problems',
+  repairAdvisor: '/analytics/repair-or-replace',
+  capexForecast: '/analytics/capex-forecast',
+  insuranceGap: '/analytics/insurance-gaps',
   replacements: '/replacements',
   disposals: '/disposals',
   insuranceClaims: '/insurance-claims',
@@ -176,15 +205,23 @@ export function pageKeyFromPath(pathname: string): PageKey | undefined {
 // URL doesn't open a page that previously had no way in.
 export const PAGE_ROLES: Record<PageKey, UserRole[]> = {
   dashboard: ALL,
+  myApprovals: ALL,
+  custodyAcks: ALL,
+  assetCatalog: ALL,
   assets: ALL,
   categories: OPS,
   requisitions: ALL,
   purchaseOrders: OPS,
   grns: OPS,
+  inventory: OPS,
   transfers: ALL,
   gatePasses: OPS,
   amc: OPS,
   serviceTickets: ALL,
+  reportedProblems: [UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.MANAGEMENT],
+  repairAdvisor: REPORT_ROLES,
+  capexForecast: REPORT_ROLES,
+  insuranceGap: REPORT_ROLES,
   replacements: OPS,
   disposals: OPS,
   insuranceClaims: OPS,
@@ -218,10 +255,14 @@ export const PAGE_PERMISSION_MODULE: Partial<Record<PageKey, PermissionModule>> 
   requisitions: 'requisitions',
   purchaseOrders: 'purchaseOrders',
   grns: 'grns',
+  inventory: 'grns', // same permission as Goods Receipt: the store keeper who receives goods assigns them
   transfers: 'transfers',
+  custodyAcks: 'transfers', // stored and gated like transfer acknowledgements (supabase/50)
+  assetCatalog: 'requisitions', // raises an ordinary requisition
   gatePasses: 'gatePasses',
   amc: 'amc',
   serviceTickets: 'serviceTickets',
+  reportedProblems: 'serviceTickets',
   replacements: 'replacements',
   disposals: 'disposals',
   insuranceClaims: 'insuranceClaims',
@@ -237,15 +278,23 @@ export const PAGE_PERMISSION_MODULE: Partial<Record<PageKey, PermissionModule>> 
 
 export const PAGE_TITLES: Record<PageKey, string> = {
   dashboard: 'Dashboard',
+  myApprovals: 'My Approvals',
+  custodyAcks: 'Custody Acknowledgements',
+  assetCatalog: 'Request an Asset',
   assets: 'Asset Register',
   categories: 'Categories & Variants',
   requisitions: 'Purchase Requisitions',
   purchaseOrders: 'Purchase Orders',
   grns: 'Goods Receipt Notes',
+  inventory: 'Inventory',
   transfers: 'Asset Transfers',
   gatePasses: 'Gate Passes',
   amc: 'AMC Contracts',
   serviceTickets: 'Repairs & Service Tickets',
+  reportedProblems: 'Reported Problems',
+  repairAdvisor: 'Repair or Replace',
+  capexForecast: 'Capex Forecast',
+  insuranceGap: 'Insurance Gaps',
   replacements: 'Asset Replacements',
   disposals: 'Disposal & Sale',
   insuranceClaims: 'Insurance Claims',

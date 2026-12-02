@@ -19,15 +19,15 @@ export const StatCard: React.FC<{
   };
   return (
     <div
-      className={`bg-card p-5 rounded-xl shadow-sm flex items-center justify-between transition-transform duration-200 ${onClick ? 'cursor-pointer hover:-translate-y-0.5' : ''}`}
+      className={`bg-card p-3 sm:p-5 rounded-xl shadow-sm flex items-center justify-between gap-2 transition-transform duration-200 ${onClick ? 'cursor-pointer hover:-translate-y-0.5' : ''}`}
       onClick={onClick}
     >
       <div className="min-w-0">
-        <p className="text-xs font-medium text-text-light uppercase tracking-wide">{label}</p>
-        <p className="text-2xl font-bold text-text-main mt-1 truncate">{value}</p>
-        {hint && <p className="text-xs text-text-light mt-1">{hint}</p>}
+        <p className="text-[10px] sm:text-xs font-medium text-text-light uppercase tracking-wide leading-tight">{label}</p>
+        <p className="text-lg sm:text-2xl font-bold text-text-main mt-1 truncate">{value}</p>
+        {hint && <p className="hidden sm:block text-xs text-text-light mt-1">{hint}</p>}
       </div>
-      <div className={`w-11 h-11 shrink-0 rounded-lg flex items-center justify-center ${toneClasses[tone]}`}>
+      <div className={`w-8 h-8 sm:w-11 sm:h-11 shrink-0 rounded-lg flex items-center justify-center ${toneClasses[tone]}`}>
         <Icon name={icon} className="w-5 h-5" />
       </div>
     </div>

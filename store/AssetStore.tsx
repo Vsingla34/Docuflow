@@ -70,7 +70,9 @@ import {
   VerificationResult,
   Company
 } from '../types';
-import type { CostEventKind } from '../types';
+import type { CostEventKind, CustodyAck, InventoryItem } from '../types';
+import { InventoryStatus } from '../types';
+import { parseFlexibleDate } from '../lib/dateInput';
 import { applyDecision, chainOutcome, forceTopLevelStep, hasActiveRulesFor, resolveApprovalChain } from '../lib/doa';
 // AUDIT fix C1 (Code Review and Change Report, Phase 2): "One asset in several open documents."
 import { activeReservationFor, describeLock, findFirstLockedAsset, findOpenDocumentRefs } from '../lib/assetLock';
@@ -114,6 +116,8 @@ import { defaultTaxCode, findTaxCode, ineligibleTaxForLine, isInterState, itcAva
 import { recordError } from '../lib/errorLog';
 import { perfStart, perfEnd } from '../lib/perf';
 import { friendlyDbMessage } from '../lib/dbErrors';
+import { ackFor, buildAck, signAck, SignInput, validateDecline, validateSigning } from '../lib/custody';
+import { AssignmentInput, assetFromInventory, canMoveToInventory, inventoryItemFromAsset, isInInventory, markAssigned, resolveAssignmentDepartment, validateAssignment } from '../lib/inventory';
 import { resolveDepreciation, validateDepreciationInput } from '../lib/depreciationInput';
 import { hasVerifiedTotpFactor } from '../lib/mfa';
 import { normalizePermissions } from '../lib/permissions';
@@ -224,6 +228,8 @@ const EMPTY_STATE: AssetState = {
   insuranceClaims: [], // AUDIT fix C9
   assetRevaluations: [], // AUDIT fix C9
   consumables: [], // AUDIT fix C9 ("consumables and low-value items")
+  inventoryItems: [], // goods received and awaiting assignment
+  custodyAcks: [], // employees' signed custody acknowledgements
   meterReadings: [], // AUDIT fix C9 ("meter or usage readings")
   pmVisits: [], // AUDIT fix C9 ("preventive maintenance without AMC")
   vendorQuotations: [], // AUDIT fix C9 ("vendor quotations")
@@ -498,6 +504,16 @@ interface AssetContextValue {
   // allocations (their combined amount must equal the project's totalSpent) instead of always
   // producing exactly one asset dated today.
   completeProject: (projectId: string, allocations: AssetAllocation[], capitalizationDate: string) => Promise<{ ok: boolean; ids?: string[]; error?: string }>;
+  /** Assigns an inventory unit to an employee/department, which creates the asset (capitalised from the assignment date). */
+  assignInventoryItem: (itemId: string, input: AssignmentInput) => Promise<{ ok: boolean; assetId?: string; error?: string }>;
+  /** Asks the current custodian of each asset to acknowledge it. Skips assets that already have a pending or signed one. */
+  requestCustodyAcks: (requests: { assetId: string; reason?: string; refNo?: string }[]) => Promise<{ ok: boolean; created: number; skipped: number; error?: string }>;
+  signCustodyAck: (ackId: string, input: SignInput, remarks?: string) => Promise<{ ok: boolean; error?: string }>;
+  declineCustodyAck: (ackId: string, reason: string) => { ok: boolean; error?: string };
+  withdrawCustodyAck: (ackId: string, reason: string) => { ok: boolean; error?: string };
+  /** One-time clean-up: moves existing unassigned In-Store assets out of the register into Inventory
+   *  (the asset is archived, not deleted, and restored when the unit is assigned). */
+  moveAssetsToInventory: () => { ok: boolean; moved: number; error?: string };
 
   // Custom Roles
   saveCustomRole: (role: CustomRole) => Promise<{ ok: boolean; error?: string }>;
@@ -1014,7 +1030,11 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       const { data: dbAssets, error: assetErr } = await supabase.from('assets').select('*').eq('company_id', currentCompany.id);
-      if (assetErr) console.error('Failed to load assets', assetErr);
+      if (assetErr) {
+        // Never let a failed load look like "you have no assets": say so, with the database's reason.
+        console.error('Failed to load assets', assetErr);
+        setSyncError(`The asset register could not be loaded, so it is showing empty. Your data has not been deleted. Database said: ${assetErr.message}${assetErr.code ? ` (code ${assetErr.code})` : ''}. Reload the page; if it persists, send this message to your administrator.`);
+      }
       if (cancelled) return;
 
       // AUDIT fix A2 (Code Review and Change Report): the activity log now lives in its own
@@ -1331,7 +1351,7 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       });
 
       // From here on every change made in the app is written to the database.
-      if (syncEngine && !recErr && !poErr && !grnErr && !disposalErr) syncEngine.loaded = true;
+      if (syncEngine && !recErr && !assetErr && !poErr && !grnErr && !disposalErr) syncEngine.loaded = true;
       // A failed RELOAD must not leave saving switched off for the rest of the session.
       else if (syncEngine && wasLoaded) syncEngine.loaded = true;
     };
@@ -1523,14 +1543,24 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     // so matching by index could silently attach one row's returned id/capitalized values to a
     // DIFFERENT row's name/serial/criticality on the rare occasion the order doesn't match.
     // Matching by this id is correct regardless of what order Postgres returns rows in.
-    const draftsWithId = drafts.map(a => ({ ...a, id: uid('asset'), uploadId }));
-    const dbPayloads = draftsWithId.map(a => {
+    // A blank Asset Tag cell means "number this one for me": it is drawn from the same company-wide
+    // sequence and wrapped in the Settings prefix/suffix, exactly like the manual Add Asset form.
+    // (The column is NOT NULL, so a blank used to be sent as null and the whole batch was refused.)
+    const baseDrafts = drafts.map(a => ({ ...a, id: uid('asset'), uploadId }));
+    const typedTags = baseDrafts.map(a => (a.assetTag || '').trim().toLowerCase()).filter(Boolean);
+    const dupTag = typedTags.find((t, i) => typedTags.indexOf(t) !== i);
+    if (dupTag) {
+      if (uploadId) await supabase.from('upload_history').delete().eq('id', uploadId);
+      return { ok: false, error: `The asset tag '${dupTag.toUpperCase()}' appears more than once in this file. Each asset needs its own tag, or leave the cell blank to have one numbered automatically.` };
+    }
+    const needsTag = baseDrafts.some(a => !(a.assetTag || '').trim());
+    const buildPayloads = (rows: typeof baseDrafts) => rows.map(a => {
       const cat = state.categories.find(c => c.id === a.categoryId);
       return {
         id: a.id,
         company_id: currentCompany.id,
         name: a.name,
-        asset_tag: a.assetTag || null,
+        asset_tag: a.assetTag,
         category_id: a.categoryId,
         variant_id: a.variantId || null,
         serial_number: a.serialNumber || null,
@@ -1551,14 +1581,30 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       };
     });
 
-    const { data, error } = await supabase.from('assets').insert(dbPayloads).select();
+    // Up to 3 attempts; only auto-numbered rows get fresh numbers on a retry (a collision with a
+    // tag someone typed by hand, 23505). Typed tags are never altered.
+    let draftsWithId = baseDrafts;
+    let data: any[] | null = null;
+    let error: { code?: string; message?: string } | null = null;
+    for (let attempt = 0; attempt < (needsTag ? 3 : 1); attempt += 1) {
+      const numbered: typeof baseDrafts = [];
+      for (const a of baseDrafts) {
+        if ((a.assetTag || '').trim()) { numbered.push({ ...a, assetTag: a.assetTag.trim() }); continue; }
+        const seq = await drawCounter(ASSET_TAG_SEQUENCE_KEY); // sequential: one number per row, in file order
+        numbered.push({ ...a, assetTag: applyNumberingRule(state.numberingRules.assetTag, String(seq)) });
+      }
+      draftsWithId = numbered;
+      const res = await supabase.from('assets').insert(buildPayloads(draftsWithId)).select();
+      data = res.data as any[] | null; error = res.error;
+      if (!error || error.code !== '23505') break;
+    }
 
     if (error || !data) {
       console.error("Failed to bulk upload assets to Supabase:", error);
       // Roll back the just-created upload_history row so a failed batch doesn't leave a ghost
       // entry (0 assets, nothing to delete) sitting in Asset Upload History.
       if (uploadId) await supabase.from('upload_history').delete().eq('id', uploadId);
-      return { ok: false, error: error?.message || 'Unknown database error.' };
+      return { ok: false, error: friendlyDbMessage(error?.message || 'Unknown database error.', error) };
     }
 
     const byId = new Map(data.map(d => [d.id, d]));
@@ -1580,7 +1626,7 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setState(prev => ({ ...prev, assets: [...newAssets, ...prev.assets] }));
     log({ actor: actorName, actorRole, action: 'Bulk Upload', entityType: 'Asset', entityId: 'bulk', summary: `Bulk imported ${drafts.length} assets`, severity: 'info' });
     return { ok: true };
-  }, [setState, log, actorName, actorRole, currentCompany, currentUser, state.categories, syncEngine]);
+  }, [setState, log, actorName, actorRole, currentCompany, currentUser, state.categories, state.numberingRules, drawCounter, syncEngine]);
 
   // AUDIT fix C9 ("asset split or merge", the tenth and final C9 capability). See
   // lib/assetSplitMerge.ts's own header for the full writeup and disclosed scope cuts. Both
@@ -2405,7 +2451,7 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     // AUDIT fix B9 ("No duplicate serial check"): catches both a serial repeated within this
     // receipt and one that collides with an asset already on this company's register.
-    const existingSerials = new Set(state.assets.map(a => a.serialNumber.trim().toLowerCase()).filter(Boolean));
+    const existingSerials = new Set([...state.assets.map(a => a.serialNumber), ...state.inventoryItems.map(i => i.serialNumber)].map(x => x.trim().toLowerCase()).filter(Boolean));
     const duplicateError = findDuplicateSerial(draft.lines, existingSerials);
     if (duplicateError) return { ok: false, error: duplicateError };
 
@@ -2443,41 +2489,38 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           return prev;
         }
       }
-      const createdAssetIds: string[] = [];
-      const newAssets: Asset[] = [];
+      const createdAssetIds: string[] = []; // ids of the INVENTORY items created (kept under this name: it is a persisted GRN column)
+      const newItems: InventoryItem[] = [];
       let assetTagSeq = nextAssetTagSeq;
 
       draft.lines.forEach((line: GrnLine) => {
         const category = prev.categories.find(cat => cat.id === line.categoryId);
         const perUnit = allocationByLine.get(line.poLineId);
         for (let i = 0; i < line.acceptedQty; i += 1) {
-          // Company-wide running sequence wrapped in the Settings-configured Asset Tag
-          // prefix/suffix, same scheme the manual "Add Asset" and CWIP-capitalisation paths use.
-          const assetTag = applyNumberingRule(prev.numberingRules.assetTag, String(assetTagSeq));
+          // The asset tag is issued now (company-wide sequence wrapped in the Settings prefix/suffix)
+          // and kept when the unit is later assigned and becomes an asset.
+          const itemTag = applyNumberingRule(prev.numberingRules.assetTag, String(assetTagSeq));
           assetTagSeq += 1;
-          const assetId = uid('asset');
-          const asset: Asset = {
-            id: assetId,
-            assetTag,
+          const itemId = uid('inv');
+          // Depreciation chosen on the GRN form wins; otherwise the category / Rate Master default.
+          const dep = resolveDepreciation(line.depreciation, category, prev.depreciationRateRules);
+          newItems.push({
+            id: itemId,
+            itemTag,
             name: line.description,
             categoryId: line.categoryId,
             variantId: line.variantId,
-            serialNumber: line.serialNumbers[i] || `${assetTag}-SN`,
-            status: AssetStatus.InStore,
-            condition: AssetCondition.New,
-            criticality: category?.trackComponents ? Criticality.Medium : Criticality.Low,
-            departmentId: draft.departmentId,
-            locationId: draft.locationId,
+            serialNumber: line.serialNumbers[i] || `${itemTag}-SN`,
             vendorId: draft.vendorId,
             poNo: po.poNo,
             grnNo: docNo,
+            grnId: id,
             invoiceNo: draft.invoiceNo,
-            purchaseDate: draft.receivedOn,
-            capitalizedOn: draft.receivedOn,
-            // AUDIT fix B1: capitalise at the final per-unit cost -- base unit price plus this
-            // unit's allocated share of the GRN's freight/installation/duty/other/ineligible-tax
-            // -- not the bare unit price. costBreakdown carries the components that sum to it, so
-            // the breakdown is never lost once this asset leaves the GRN behind.
+            locationId: draft.locationId,
+            departmentId: draft.departmentId,
+            receivedOn: draft.receivedOn,
+            // AUDIT fix B1: the final per-unit cost (unit price plus this unit's allocated share of the
+            // GRN's freight/installation/duty/other/ineligible-tax); costBreakdown keeps the components.
             purchaseCost: perUnit?.totalCost ?? line.unitPrice,
             costBreakdown: perUnit
               ? {
@@ -2492,21 +2535,12 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 itcAvailedOn: draft.receivedOn,
               }
               : undefined,
-            // AUDIT fix B4 (Code Review and Change Report, Phase 0): `||` treats a legitimate 0
-            // as "missing" and silently substitutes the fallback -- a category configured with
-            // salvageValuePct: 0 (fully depreciates to zero, a perfectly normal policy) would
-            // have every asset it capitalises here quietly bumped to 5% instead, corrupting the
-            // depreciation schedule without ever surfacing an error. `??` only falls back on
-            // null/undefined, which is what "category not found / field not set" actually means.
-            // Depreciation chosen on the GRN form wins; otherwise the category / Rate Master default.
-            ...(() => {
-              const dep = resolveDepreciation(line.depreciation, category, prev.depreciationRateRules);
-              return { usefulLifeYears: dep.usefulLifeYears, salvageValuePct: dep.salvageValuePct, depreciationMethod: dep.method };
-            })(),
-            history: [{ id: uid('evt'), date: draft.receivedOn, type: AssetEventType.Created, title: 'Asset capitalised', detail: `Received against ${po.poNo}`, actor: actorName, refNo: docNo }],
-          };
-          newAssets.push(asset);
-          createdAssetIds.push(assetId);
+            usefulLifeYears: dep.usefulLifeYears,
+            salvageValuePct: dep.salvageValuePct,
+            depreciationMethod: dep.method,
+            status: InventoryStatus.InInventory,
+          });
+          createdAssetIds.push(itemId);
         }
       });
 
@@ -2523,7 +2557,7 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return {
         ...prev,
         grns: [grn, ...prev.grns],
-        assets: [...newAssets, ...prev.assets],
+        inventoryItems: [...newItems, ...prev.inventoryItems],
         purchaseOrders: prev.purchaseOrders.map(p =>
           p.id === po.id ? { ...p, lines: updatedPoLines, status: fullyReceived ? DocStatus.Received : partiallyReceived ? DocStatus.PartiallyReceived : p.status } : p,
         ),
@@ -4065,6 +4099,160 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return { ok: true };
   }, [setState, log, actorName, actorRole]);
 
+  const moveAssetsToInventory = useCallback((): { ok: boolean; moved: number; error?: string } => {
+    const already = new Set(state.inventoryItems.map(i => i.legacyAssetId).filter(Boolean) as string[]);
+    const eligible = state.assets.filter(a => canMoveToInventory(a, already));
+    if (eligible.length === 0) return { ok: true, moved: 0 };
+    const items = eligible.map(a => inventoryItemFromAsset(a, uid('inv')));
+    const movedIds = new Set(eligible.map(a => a.id));
+    setState(prev => ({
+      ...prev,
+      inventoryItems: [...items, ...prev.inventoryItems],
+      assets: prev.assets.map(a => (movedIds.has(a.id)
+        ? pushHistory(
+          { ...a, archivedOn: today(), archivedBy: actorName, archivedReason: 'Moved to Inventory (unassigned stock)' },
+          { date: today(), type: AssetEventType.Updated, title: 'Moved to Inventory', detail: 'Unassigned stock moved out of the asset register. Restored automatically when assigned.', actor: actorName },
+        )
+        : a)),
+    }));
+    log({ actor: actorName, actorRole, action: 'Assets moved to Inventory', entityType: 'Asset', entityId: 'bulk', summary: `${items.length} unassigned In-Store asset(s) moved from the register to Inventory.`, severity: 'info' });
+    return { ok: true, moved: items.length };
+  }, [setState, log, actorName, actorRole, state.assets, state.inventoryItems]);
+
+  /** Assigning an inventory unit to an employee or department is what makes it an asset: the Asset row
+   *  (same tag the GRN issued) is saved to the database first, like Add Asset, and only then is it shown
+   *  in the register and the inventory record marked Assigned. Depreciation starts on the assignment date. */
+  // -- Custody acknowledgements (lib/custody.ts) -------------------------------------------------
+
+  /** Writes new pending acknowledgements, drawing each number from the CA series. Returns how many were made. */
+  const createAcks = useCallback(async (specs: { asset: Asset; employee: Employee; reason: string; refNo?: string }[]): Promise<CustodyAck[]> => {
+    const made: CustodyAck[] = [];
+    for (const s of specs) {
+      const ackNo = await drawDocNo('custodyAck');
+      made.push(buildAck({ id: uid('ack'), ackNo, asset: s.asset, employee: s.employee, reason: s.reason, refNo: s.refNo, requestedBy: actorName }));
+    }
+    if (made.length) {
+      setState(prev => ({ ...prev, custodyAcks: [...made, ...(prev.custodyAcks || [])] }));
+      log({ actor: actorName, actorRole, action: 'Custody acknowledgement requested', entityType: 'CustodyAck', entityId: made[0].id, summary: `${made.length} acknowledgement${made.length === 1 ? '' : 's'} requested (${made.map(m => m.assetTag).slice(0, 5).join(', ')}${made.length > 5 ? '…' : ''}).`, severity: 'info' });
+    }
+    return made;
+  }, [setState, log, actorName, actorRole, drawDocNo]);
+
+  const requestCustodyAcks = useCallback(async (requests: { assetId: string; reason?: string; refNo?: string }[]): Promise<{ ok: boolean; created: number; skipped: number; error?: string }> => {
+    if (![UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.MANAGEMENT].includes(actorRole)) return { ok: false, created: 0, skipped: 0, error: 'Only Admin, Management or Superadmin may request acknowledgements.' };
+    const specs: { asset: Asset; employee: Employee; reason: string; refNo?: string }[] = [];
+    let skipped = 0;
+    for (const r of requests) {
+      const asset = state.assets.find(a => a.id === r.assetId);
+      const employee = asset?.custodianId ? state.employees.find(e => e.id === asset.custodianId) : undefined;
+      const existing = asset ? ackFor(state.custodyAcks || [], asset.id, asset.custodianId) : undefined;
+      const duplicate = specs.some(s => s.asset.id === asset?.id);
+      if (!asset || !employee || asset.archivedOn || duplicate || existing?.status === 'Pending' || (existing?.status === 'Signed' && r.reason !== 'Periodic check')) { skipped += 1; continue; }
+      specs.push({ asset, employee, reason: r.reason || 'Requested', refNo: r.refNo });
+    }
+    try {
+      const made = await createAcks(specs);
+      return { ok: true, created: made.length, skipped };
+    } catch (e) {
+      return { ok: false, created: 0, skipped, error: e instanceof Error ? e.message : 'Could not request acknowledgements.' };
+    }
+  }, [actorRole, state.assets, state.employees, state.custodyAcks, createAcks]);
+
+  const signCustodyAck = useCallback(async (ackId: string, input: SignInput, remarks?: string): Promise<{ ok: boolean; error?: string }> => {
+    const ack = (state.custodyAcks || []).find(a => a.id === ackId);
+    if (!ack) return { ok: false, error: 'Acknowledgement not found.' };
+    const signer = state.employees.find(e => e.id === currentUser.employeeId);
+    const invalid = validateSigning(ack, input, signer);
+    if (invalid) return { ok: false, error: invalid };
+    const signed = await signAck(ack, input, today(), remarks);
+    setState(prev => ({ ...prev, custodyAcks: (prev.custodyAcks || []).map(a => (a.id === ackId && a.status === 'Pending' ? signed : a)) }));
+    log({ actor: actorName, actorRole, action: 'Custody acknowledged', entityType: 'CustodyAck', entityId: ackId, summary: `${ack.employeeName} signed for ${ack.assetTag} (${ack.assetName}).`, severity: 'info' });
+    return { ok: true };
+  }, [state.custodyAcks, state.employees, currentUser.employeeId, setState, log, actorName, actorRole]);
+
+  const declineCustodyAck = useCallback((ackId: string, reason: string): { ok: boolean; error?: string } => {
+    const ack = (state.custodyAcks || []).find(a => a.id === ackId);
+    if (!ack) return { ok: false, error: 'Acknowledgement not found.' };
+    const invalid = validateDecline(ack, reason, state.employees.find(e => e.id === currentUser.employeeId));
+    if (invalid) return { ok: false, error: invalid };
+    setState(prev => ({ ...prev, custodyAcks: (prev.custodyAcks || []).map(a => (a.id === ackId && a.status === 'Pending' ? { ...a, status: 'Declined' as const, declinedReason: reason.trim(), signedOn: today() } : a)) }));
+    log({ actor: actorName, actorRole, action: 'Custody declined', entityType: 'CustodyAck', entityId: ackId, summary: `${ack.employeeName} declined custody of ${ack.assetTag}: ${reason.trim()}`, severity: 'warning' });
+    return { ok: true };
+  }, [state.custodyAcks, state.employees, currentUser.employeeId, setState, log, actorName, actorRole]);
+
+  const withdrawCustodyAck = useCallback((ackId: string, reason: string): { ok: boolean; error?: string } => {
+    if (![UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.MANAGEMENT].includes(actorRole)) return { ok: false, error: 'Only Admin, Management or Superadmin may withdraw a request.' };
+    const ack = (state.custodyAcks || []).find(a => a.id === ackId);
+    if (!ack) return { ok: false, error: 'Acknowledgement not found.' };
+    if (ack.status !== 'Pending') return { ok: false, error: `Only a pending request can be withdrawn; this one is ${ack.status.toLowerCase()}.` };
+    if (!reason.trim()) return { ok: false, error: 'Say why you are withdrawing it.' };
+    setState(prev => ({ ...prev, custodyAcks: (prev.custodyAcks || []).map(a => (a.id === ackId && a.status === 'Pending' ? { ...a, status: 'Withdrawn' as const, withdrawnReason: reason.trim() } : a)) }));
+    log({ actor: actorName, actorRole, action: 'Custody request withdrawn', entityType: 'CustodyAck', entityId: ackId, summary: `Request for ${ack.assetTag} withdrawn: ${reason.trim()}`, severity: 'info' });
+    return { ok: true };
+  }, [state.custodyAcks, actorRole, setState, log, actorName]);
+
+  /** Assigning to a person asks them to acknowledge it. Never blocks or fails the assignment itself. */
+  const askCustodyAckOnAssign = useCallback(async (asset: Asset, refNo?: string): Promise<void> => {
+    const employee = asset.custodianId ? state.employees.find(e => e.id === asset.custodianId) : undefined;
+    if (!employee) return;
+    try { await createAcks([{ asset, employee, reason: 'Assigned', refNo }]); } catch (e) { console.warn('Could not create custody acknowledgement:', e); }
+  }, [state.employees, createAcks]);
+
+  const assignInventoryItem = useCallback(async (itemId: string, input: AssignmentInput): Promise<{ ok: boolean; assetId?: string; error?: string }> => {
+    if (!currentCompany) return { ok: false, error: 'No company selected.' };
+    const item = state.inventoryItems.find(i => i.id === itemId);
+    if (!item) return { ok: false, error: 'Inventory item not found.' };
+    if (!isInInventory(item, state.assets)) return { ok: false, error: 'This item has already been assigned.' };
+    const invalid = validateAssignment(item, input, state.employees, today());
+    if (invalid) return { ok: false, error: invalid };
+    const cleanInput: AssignmentInput = { ...input, assignedOn: parseFlexibleDate(input.assignedOn)! };
+
+    const category = state.categories.find(c => c.id === item.categoryId);
+    const departmentId = resolveAssignmentDepartment(item, cleanInput, state.employees);
+
+    // A unit that was moved in from the register: bring the ORIGINAL asset back (same id, history and
+    // tag) rather than creating a second one. The normal sync engine saves the change.
+    const legacy = item.legacyAssetId ? state.assets.find(a => a.id === item.legacyAssetId) : undefined;
+    if (legacy) {
+      const restored: Asset = pushHistory({
+        ...legacy,
+        status: AssetStatus.InUse,
+        custodianId: cleanInput.employeeId || undefined,
+        departmentId,
+        locationId: cleanInput.locationId,
+        capitalizedOn: cleanInput.assignedOn,
+        archivedOn: undefined, archivedBy: undefined, archivedReason: undefined,
+      }, { date: cleanInput.assignedOn, type: AssetEventType.Assigned, title: 'Assigned and capitalised', detail: 'Moved from inventory back to the asset register; depreciation starts from this date.', actor: actorName, refNo: item.grnNo });
+      setState(prev => ({
+        ...prev,
+        assets: prev.assets.map(a => (a.id === legacy.id ? restored : a)),
+        inventoryItems: prev.inventoryItems.map(i => (i.id === itemId ? markAssigned(i, legacy.id, cleanInput) : i)),
+      }));
+      log({ actor: actorName, actorRole, action: 'Inventory assigned', entityType: 'Asset', entityId: legacy.id, summary: `${item.itemTag} (${item.name}) assigned and capitalised from ${cleanInput.assignedOn}.`, severity: 'info' });
+      await askCustodyAckOnAssign(restored, item.grnNo);
+      return { ok: true, assetId: legacy.id };
+    }
+
+    const asset = assetFromInventory(item, cleanInput, { assetId: uid('asset'), departmentId, actor: actorName, trackComponents: category?.trackComponents, uid });
+
+    const { data, error } = await supabase.from('assets').insert(assetToRow(asset, currentCompany.id)).select('id,version').single();
+    if (error || !data) {
+      console.error('Failed to create asset from inventory:', error);
+      recordError('inventory-assign', error?.message || 'insert returned no row');
+      return { ok: false, error: friendlyDbMessage(error?.message || 'Could not save the asset to the database.', error) };
+    }
+    syncEngine?.registerAssetRow(asset, data.version);
+    setState(prev => ({
+      ...prev,
+      assets: [asset, ...prev.assets],
+      inventoryItems: prev.inventoryItems.map(i => (i.id === itemId ? markAssigned(i, asset.id, cleanInput) : i)),
+    }));
+    // The cost-events trigger records the Capitalisation event from the asset row itself.
+    log({ actor: actorName, actorRole, action: 'Inventory assigned', entityType: 'Asset', entityId: asset.id, summary: `${item.itemTag} (${item.name}) assigned and capitalised from ${cleanInput.assignedOn}.`, severity: 'info' });
+    await askCustodyAckOnAssign(asset, item.grnNo);
+    return { ok: true, assetId: asset.id };
+  }, [setState, log, actorName, actorRole, currentCompany, syncEngine, state.inventoryItems, state.assets, state.employees, state.categories, askCustodyAckOnAssign]);
+
   const completeProject = useCallback(async (projectId: string, allocations: AssetAllocation[], capitalizationDate: string): Promise<{ ok: boolean; ids?: string[]; error?: string }> => {
     // The capitalised assets are now written to the database FIRST (one atomic insert), exactly like
     // the manual "Add Asset" path, and only then shown in the register and the project marked
@@ -4492,7 +4680,7 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     saveDoaRule, toggleDoaRule, saveDelegation, toggleDelegation, hasActiveDoaRules,
     saveTaxCode, toggleTaxCode,
     createAuditPlan, recordVerification, signOffAudit, decideAuditCorrection,
-    createProject, updateProject, addProjectEntry, completeProject,
+    createProject, updateProject, addProjectEntry, completeProject, assignInventoryItem, moveAssetsToInventory, requestCustodyAcks, signCustodyAck, declineCustodyAck, withdrawCustodyAck,
     saveCustomRole, deleteCustomRole,
     saveNumberingRules, saveDepreciationRateRule, deleteDepreciationRateRule, runDepreciationPeriod,
     saveBudget, deleteBudget,
