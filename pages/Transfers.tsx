@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useAssetStore } from '../store/AssetStore';
+import { transferNeedsApproval } from '../lib/transferPolicy';
 import { ApprovalDocType, ApprovalStatus, AssetStatus, DocStatus, Transfer, TransferType, UserRole } from '../types';
 import { ListToolbar, TableCard, THead, Tr, Td, FilterSelect, Pager } from '../components/ui/Table';
 import { usePagination } from '../lib/pagination';
@@ -130,13 +131,13 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
             // AUDIT fix GOV-01 (extended to Transfers): see Requisitions/PurchaseOrders/Disposals
             // for the original fix — a document type with zero configured DOA rules would
             // otherwise auto-approve silently regardless of value.
-            if (!hasActiveDoaRules(ApprovalDocType.Transfer)) {
+            if (transferNeedsApproval(draft.type) && !hasActiveDoaRules(ApprovalDocType.Transfer)) {
               showToast('No DOA approval rules exist for Transfers yet. Ask your Superadmin to configure Governance → DOA Rules before this can be submitted.', 'error');
               return;
             }
             try {
               await createTransfer(draft);
-              showToast('Transfer request submitted.');
+              showToast(transferNeedsApproval(draft.type) ? 'Transfer request submitted.' : 'Asset issued. No approval needed; dispatch it when it is ready to hand over.');
               setNewOpen(false);
             } catch (e) {
               showToast(e instanceof Error ? e.message : 'Could not submit transfer.', 'error');
@@ -202,13 +203,16 @@ const NewTransferForm: React.FC<{
         </div>
       </Field>
 
+      {!transferNeedsApproval(type) && (
+        <p className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-3 py-2">Issuing an asset to an employee needs no approval. It is approved as soon as you submit it.</p>
+      )}
       <div className="flex justify-between items-center pt-2 border-t border-border">
         <p className="text-sm font-semibold">Value: {formatCurrency(value)}</p>
         <PrimaryButton
           disabled={assetIds.length === 0 || !reason}
           onClick={() => onSubmit({ type, assetIds, fromLocationId, toLocationId, fromDepartmentId, toDepartmentId, toCustodianId: toCustodianId || undefined, requestedById: requesterId, reason, requiresGatePass, value })}
         >
-          Submit Transfer
+          {transferNeedsApproval(type) ? 'Submit Transfer' : 'Issue Asset'}
         </PrimaryButton>
       </div>
     </div>

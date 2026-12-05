@@ -74,6 +74,7 @@ import type { CostEventKind, CustodyAck, InventoryItem } from '../types';
 import { InventoryStatus } from '../types';
 import { parseFlexibleDate } from '../lib/dateInput';
 import { applyDecision, chainOutcome, forceTopLevelStep, hasActiveRulesFor, resolveApprovalChain } from '../lib/doa';
+import { transferNeedsApproval } from '../lib/transferPolicy';
 // AUDIT fix C1 (Code Review and Change Report, Phase 2): "One asset in several open documents."
 import { activeReservationFor, describeLock, findFirstLockedAsset, findOpenDocumentRefs } from '../lib/assetLock';
 // AUDIT fix C6 (Code Review and Change Report, Phase 3): "No employee exit control."
@@ -2629,7 +2630,9 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const categoryIds = draft.assetIds.map(aid => prev.assets.find(a => a.id === aid)?.categoryId).filter(Boolean) as string[];
       // AUDIT fix A3: the transferring (from-) department is what a DepartmentHead rule should
       // resolve against -- the asset is leaving that department's custody.
-      const approvals = resolveApprovalChain(
+      // Issuing an asset to an employee / changing custodian needs no DOA approval (see
+      // lib/transferPolicy.ts): an empty chain means the transfer starts as Approved.
+      const approvals = !transferNeedsApproval(draft.type) ? [] : resolveApprovalChain(
         prev.doaRules, ApprovalDocType.Transfer, draft.value,
         { categoryIds, locationIds: [draft.fromLocationId, draft.toLocationId], requesterEmployeeId: draft.requestedById, departmentId: draft.fromDepartmentId },
         { employees: prev.employees, departments: prev.departments },
