@@ -35,7 +35,9 @@ import ReportQrModal from '../components/register/ReportQrModal';
 import { RegisterAssetCards } from '../components/register/RegisterAssetCards';
 import { activeFilterCount } from '../lib/registerFilters';
 import { useIsPhone } from '../lib/useMediaQuery';
+import { normaliseTag, validateTag } from '../lib/assetTag';
 import BulkEditModal from '../components/register/BulkEditModal';
+import BulkLabelSheet from '../components/ui/BulkLabelSheet';
 import ImportAssetsWizard from '../components/register/ImportAssetsWizard';
 import {
   columnsKey, DEFAULT_COLUMNS, REGISTER_COLUMNS, deleteView, normaliseColumns, parseViews, readStored, RegisterFilters, sanitiseFilters, saveView, SavedView, viewsKey, writeStored,
@@ -124,6 +126,7 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
   const [activeViewId, setActiveViewId] = useState<string | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(false);
   const setColumns = (next: string[]) => {
     const clean = normaliseColumns(next);
     setColumnsState(clean);
@@ -566,6 +569,7 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
                 <button className="text-primary underline" onClick={() => setChecked(new Set(filtered.map(a => a.id)))}>Select all {filtered.length} matching</button>
               )}
               <PrimaryButton onClick={() => setBulkEditOpen(true)}>Edit selected</PrimaryButton>
+              <SecondaryButton onClick={() => setLabelsOpen(true)}>Print labels (PDF)</SecondaryButton>
               <button className="text-text-light underline" onClick={() => setChecked(new Set())}>Clear</button>
             </div>
           )}
@@ -934,6 +938,17 @@ const AssetRegister: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNa
         )}
       </Drawer>
 
+      <Modal isOpen={labelsOpen && pickedAssets.length > 0} onClose={() => setLabelsOpen(false)} title="Asset labels">
+        <BulkLabelSheet
+          assets={pickedAssets}
+          heading={`${pickedAssets.length} label${pickedAssets.length === 1 ? '' : 's'} selected`}
+          companyName={currentCompany?.name || 'Your Company'}
+          companyLogoUrl={currentCompany?.logoUrl}
+          categoryMap={Object.fromEntries(state.categories.map(c => [c.id, c.name]))}
+          locationMap={Object.fromEntries(state.locations.map(l => [l.id, l.name]))}
+        />
+      </Modal>
+
       {bulkEditOpen && (
         <BulkEditModal
           assets={pickedAssets}
@@ -1054,6 +1069,10 @@ const EditAssetModal: React.FC<{
   onSave: (patch: Partial<Asset>, reason?: string) => void;
 }> = ({ asset, canEditFinancials, isOpen, onClose, onSave }) => {
   const { state } = useAssetStore();
+  const [assetTag, setAssetTag] = useState(asset.assetTag);
+  const [assetName, setAssetName] = useState(asset.name);
+  const nameError = assetName.trim() ? (assetName.trim().length > 120 ? 'Keep the name within 120 characters.' : null) : 'Enter a name for the asset.';
+  const tagError = normaliseTag(assetTag) === asset.assetTag ? null : validateTag(assetTag, state.assets.filter(a => a.id !== asset.id).map(a => a.assetTag));
   const [condition, setCondition] = useState(asset.condition);
   const [criticality, setCriticality] = useState(asset.criticality);
   const [locationId, setLocationId] = useState(asset.locationId);
@@ -1096,6 +1115,14 @@ const EditAssetModal: React.FC<{
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={`Edit ${asset.assetTag}`}>
       <div className="space-y-4">
+        <Field label="Asset ID" hint={tagError ? undefined : 'Printed on the label and in the QR code. If you change it, re-print the label.'}>
+          <Input value={assetTag} onChange={e => setAssetTag(e.target.value.toUpperCase())} className="font-mono" />
+          {tagError && <p className="text-xs text-red-600 mt-1">{tagError}</p>}
+        </Field>
+        <Field label="Name">
+          <Input value={assetName} onChange={e => setAssetName(e.target.value)} />
+          {nameError && <p className="text-xs text-red-600 mt-1">{nameError}</p>}
+        </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Condition">
             <Select value={condition} onChange={e => setCondition(e.target.value as AssetCondition)}>
@@ -1206,7 +1233,10 @@ const EditAssetModal: React.FC<{
                 const dateCheck = validateLeaseDates(leaseStartDate || undefined, leaseEndDate || undefined);
                 if (!dateCheck.ok) { setLeaseDateError(dateCheck.error); return; }
               }
+              if (tagError || nameError) return;
               const patch: Partial<Asset> = {
+                assetTag: normaliseTag(assetTag),
+                name: assetName.trim(),
                 condition, criticality, locationId, subLocation: subLocation || undefined, remarks: remarks || undefined,
                 warrantyExpiry: warrantyExpiry || undefined,
                 insurancePolicyNo: insurancePolicyNo || undefined,

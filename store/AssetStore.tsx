@@ -75,6 +75,7 @@ import { InventoryStatus } from '../types';
 import { parseFlexibleDate } from '../lib/dateInput';
 import { applyDecision, chainOutcome, forceTopLevelStep, hasActiveRulesFor, resolveApprovalChain } from '../lib/doa';
 import { transferNeedsApproval } from '../lib/transferPolicy';
+import { normaliseTag, tagChangeSummary, validateTag } from '../lib/assetTag';
 // AUDIT fix C1 (Code Review and Change Report, Phase 2): "One asset in several open documents."
 import { activeReservationFor, describeLock, findFirstLockedAsset, findOpenDocumentRefs } from '../lib/assetLock';
 // AUDIT fix C6 (Code Review and Change Report, Phase 3): "No employee exit control."
@@ -2027,6 +2028,20 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const guardError = guardFinancialFieldEdit(financialFields, actorRole, reason);
     if (guardError) return { ok: false, error: guardError };
 
+    // Renaming the asset ID: it must stay unique within the company (archived assets count too).
+    let tagChange: { from: string; to: string } | null = null;
+    if (patch.assetTag !== undefined) {
+      const current = state.assets.find(a => a.id === assetId);
+      if (!current) return { ok: false, error: 'Asset not found.' };
+      const next = normaliseTag(patch.assetTag);
+      if (next !== current.assetTag) {
+        const err = validateTag(next, state.assets.filter(a => a.id !== assetId).map(a => a.assetTag));
+        if (err) return { ok: false, error: err };
+        tagChange = { from: current.assetTag, to: next };
+      }
+      patch = { ...patch, assetTag: next };
+    }
+
     let notFound = false;
     setState(prev => {
       const asset = prev.assets.find(a => a.id === assetId);
@@ -2035,9 +2050,10 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       // "store before and after values" -- the summary is built from the asset as it stood
       // before this patch, not after, so the history entry actually shows what changed rather
       // than just repeating the new state twice.
-      const detail = isFinancial
+      const baseDetail = isFinancial
         ? `${buildFinancialFieldChangeSummary(asset, patch, financialFields)} — Reason: ${reason}`
         : (note || 'Asset record updated.');
+      const detail = tagChange ? `${tagChangeSummary(tagChange.from, tagChange.to)} ${baseDetail}` : baseDetail;
       return {
         ...prev,
         assets: prev.assets.map(a =>
@@ -2054,6 +2070,9 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       };
     });
     if (notFound) return { ok: false, error: 'Asset not found.' };
+    if (tagChange) {
+      log({ actor: actorName, actorRole, action: 'Asset ID changed', entityType: 'Asset', entityId: assetId, summary: `${tagChange.from} → ${tagChange.to}`, severity: 'warning' });
+    }
     if (financialFields.length > 0) {
       log({
         actor: actorName, actorRole, action: 'Financial fields changed', entityType: 'Asset', entityId: assetId,
@@ -2061,7 +2080,7 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       });
     }
     return { ok: true };
-  }, [setState, log, actorName, actorRole]);
+  }, [setState, log, actorName, actorRole, state.assets]);
 
   // -- Procurement: Requisition ---------------------------------------------
 
@@ -2630,9 +2649,10 @@ export const AssetStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const categoryIds = draft.assetIds.map(aid => prev.assets.find(a => a.id === aid)?.categoryId).filter(Boolean) as string[];
       // AUDIT fix A3: the transferring (from-) department is what a DepartmentHead rule should
       // resolve against -- the asset is leaving that department's custody.
-      // Issuing an asset to an employee / changing custodian needs no DOA approval (see
-      // lib/transferPolicy.ts): an empty chain means the transfer starts as Approved.
-      const approvals = !transferNeedsApproval(draft.type) ? [] : resolveApprovalChain(
+      // Custodian changes need no DOA approval, and other transfers don't either while no Asset
+      // Transfer rules are configured (see lib/transferPolicy.ts): an empty chain means the
+      // transfer starts as Approved.
+      const approvals = !transferNeedsApproval(draft.type, hasActiveRulesFor(prev.doaRules, ApprovalDocType.Transfer)) ? [] : resolveApprovalChain(
         prev.doaRules, ApprovalDocType.Transfer, draft.value,
         { categoryIds, locationIds: [draft.fromLocationId, draft.toLocationId], requesterEmployeeId: draft.requestedById, departmentId: draft.fromDepartmentId },
         { employees: prev.employees, departments: prev.departments },

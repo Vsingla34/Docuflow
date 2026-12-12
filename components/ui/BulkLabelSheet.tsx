@@ -18,6 +18,8 @@ export interface BulkLabelSheetProps {
   companyLogoUrl?: string;
   categoryMap: Record<string, string>;  // categoryId -> name
   locationMap: Record<string, string>;  // locationId -> name
+  /** Headline override, for use outside the GRN flow (e.g. labels for selected register rows). */
+  heading?: string;
 }
 
 /**
@@ -25,7 +27,7 @@ export interface BulkLabelSheetProps {
  * so the storekeeper can print one sheet covering all newly created assets.
  */
 const BulkLabelSheet: React.FC<BulkLabelSheetProps> = ({
-  assets, companyName, companyLogoUrl, categoryMap, locationMap,
+  assets, companyName, companyLogoUrl, categoryMap, locationMap, heading,
 }) => {
   const [qrUrls, setQrUrls] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -118,10 +120,10 @@ const BulkLabelSheet: React.FC<BulkLabelSheetProps> = ({
       <div className="flex items-center justify-between">
         <div>
           <p className="font-semibold text-emerald-800">
-            {assets.length} asset{assets.length !== 1 ? 's' : ''} created — labels ready
+            {heading ?? `${assets.length} asset${assets.length !== 1 ? 's' : ''} created — labels ready`}
           </p>
           <p className="text-xs text-emerald-600 mt-0.5">
-            Print all labels on A4 paper (3-column grid). Stick on each asset after capitalisation.
+            Prints on A4 paper, 3 labels across. In the print window choose “Save as PDF” as the printer to get one PDF with every label.
           </p>
         </div>
         <button

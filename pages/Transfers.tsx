@@ -121,6 +121,7 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
 
       <Modal isOpen={newOpen} onClose={() => setNewOpen(false)} title="New Asset Transfer" wide>
         <NewTransferForm
+          needsApprovalFor={type => transferNeedsApproval(type, hasActiveDoaRules(ApprovalDocType.Transfer))}
           assets={assets}
           lockState={state}
           locations={locations}
@@ -131,13 +132,12 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
             // AUDIT fix GOV-01 (extended to Transfers): see Requisitions/PurchaseOrders/Disposals
             // for the original fix — a document type with zero configured DOA rules would
             // otherwise auto-approve silently regardless of value.
-            if (transferNeedsApproval(draft.type) && !hasActiveDoaRules(ApprovalDocType.Transfer)) {
-              showToast('No DOA approval rules exist for Transfers yet. Ask your Superadmin to configure Governance → DOA Rules before this can be submitted.', 'error');
-              return;
-            }
+            // Custodian changes, and every transfer while no Asset Transfer rules exist, are
+            // approved automatically (lib/transferPolicy.ts) -- so no rules is no longer an error.
+            const needsApproval = transferNeedsApproval(draft.type, hasActiveDoaRules(ApprovalDocType.Transfer));
             try {
               await createTransfer(draft);
-              showToast(transferNeedsApproval(draft.type) ? 'Transfer request submitted.' : 'Asset issued. No approval needed; dispatch it when it is ready to hand over.');
+              showToast(needsApproval ? 'Transfer request submitted.' : 'Transfer approved automatically. Dispatch it when it is ready to move.');
               setNewOpen(false);
             } catch (e) {
               showToast(e instanceof Error ? e.message : 'Could not submit transfer.', 'error');
@@ -150,6 +150,7 @@ const Transfers: React.FC<{ onNavigate: (page: PageKey) => void }> = ({ onNaviga
 };
 
 const NewTransferForm: React.FC<{
+  needsApprovalFor: (type: TransferType) => boolean;
   assets: { id: string; assetTag: string; name: string; status: AssetStatus; locationId: string; departmentId: string; purchaseCost: number }[];
   lockState: LockSourceState;
   locations: { id: string; name: string }[];
@@ -157,7 +158,7 @@ const NewTransferForm: React.FC<{
   employees: { id: string; name: string }[];
   requesterId: string;
   onSubmit: (draft: Omit<Transfer, 'id' | 'transferNo' | 'status' | 'approvals' | 'createdOn'>) => void;
-}> = ({ assets, lockState, locations, departments, employees, requesterId, onSubmit }) => {
+}> = ({ needsApprovalFor, assets, lockState, locations, departments, employees, requesterId, onSubmit }) => {
   // AUDIT fix C1: an asset already claimed by another open transfer/gate pass/disposal/
   // replacement is hidden here, not just rejected at submit time.
   const movable = useMemo(
@@ -203,8 +204,8 @@ const NewTransferForm: React.FC<{
         </div>
       </Field>
 
-      {!transferNeedsApproval(type) && (
-        <p className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-3 py-2">Issuing an asset to an employee needs no approval. It is approved as soon as you submit it.</p>
+      {!needsApprovalFor(type) && (
+        <p className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-3 py-2">{type === TransferType.Custodian ? 'Issuing an asset to an employee needs no approval.' : 'No approval rules are set up for transfers, so this is approved automatically.'} It is approved as soon as you submit it.</p>
       )}
       <div className="flex justify-between items-center pt-2 border-t border-border">
         <p className="text-sm font-semibold">Value: {formatCurrency(value)}</p>
@@ -212,7 +213,7 @@ const NewTransferForm: React.FC<{
           disabled={assetIds.length === 0 || !reason}
           onClick={() => onSubmit({ type, assetIds, fromLocationId, toLocationId, fromDepartmentId, toDepartmentId, toCustodianId: toCustodianId || undefined, requestedById: requesterId, reason, requiresGatePass, value })}
         >
-          {transferNeedsApproval(type) ? 'Submit Transfer' : 'Issue Asset'}
+          {needsApprovalFor(type) ? 'Submit Transfer' : type === TransferType.Custodian ? 'Issue Asset' : 'Submit (auto-approved)'}
         </PrimaryButton>
       </div>
     </div>
